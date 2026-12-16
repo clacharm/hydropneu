@@ -80,6 +80,10 @@ pub fn commands() -> Vec<(String, Action)> {
             ("Courbes des mesures (tracé temporel)", Action::ToggleCurves),
             ("Courbes en plein écran", Action::ToggleCurvesFull),
             ("Exporter les mesures en CSV", Action::ExportCsv),
+            (
+                "Compte rendu PDF (schéma, réglages, valeurs, courbes)",
+                Action::ExportPdf,
+            ),
         ]
         .map(|(l, a)| (l.to_owned(), a)),
     );
@@ -386,6 +390,12 @@ fn measures_tab(ui: &mut Ui, pal: &Palette, state: MeasuresState, action: &mut O
             .clicked()
         {
             *action = Some(Action::ExportCsv);
+        }
+        if ribbon_button(ui, pal, "Compte\nrendu PDF", true, glyph_icon("📄", pal.text))
+            .on_hover_text("Schéma, réglages, valeurs mesurées, calculs et courbes, prêts à imprimer")
+            .clicked()
+        {
+            *action = Some(Action::ExportPdf);
         }
     });
 }

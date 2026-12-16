@@ -128,7 +128,7 @@ fn driving_speed(circuit: &Circuit, pump: ComponentId) -> f64 {
 }
 
 /// Grandeurs calculées à la main, affichées sous les paramètres.
-fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
+pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
     let Some(c) = circuit.component(id) else {
         return Vec::new();
     };

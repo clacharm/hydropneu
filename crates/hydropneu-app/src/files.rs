@@ -146,10 +146,11 @@ pub fn save(
     filter: (&str, &str),
     bytes: &[u8],
 ) -> Result<Option<std::path::PathBuf>, String> {
-    let mime = if filter.1 == "svg" {
-        "image/svg+xml"
-    } else {
-        "application/json"
+    let mime = match filter.1 {
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "csv" => "text/csv",
+        _ => "application/json",
     };
     web::download(file_name, bytes, mime)?;
     Ok(Some(std::path::PathBuf::from(file_name)))

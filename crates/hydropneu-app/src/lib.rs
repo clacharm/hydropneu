@@ -13,6 +13,7 @@ mod document;
 mod files;
 mod navigator;
 mod recording;
+mod report;
 mod ribbon;
 mod settings_window;
 mod simulation;
@@ -59,6 +60,8 @@ pub enum Action {
     ToggleCurves,
     /// Courbes sur toute la fenêtre, ou retour sous le schéma.
     ToggleCurvesFull,
+    /// Ouvrir la fenêtre du compte rendu PDF.
+    ExportPdf,
     /// Exporter les mesures enregistrées en CSV.
     ExportCsv,
 }
@@ -84,6 +87,9 @@ pub struct HydroPneuApp {
     speed: f64,
     /// Fenêtre « Paramètres du calcul » ouverte.
     settings_open: bool,
+    /// Fenêtre du compte rendu PDF ouverte, et ses parties cochées.
+    pdf_open: bool,
+    pdf_sections: report::Sections,
     /// Panneau des courbes affiché sous le schéma.
     curves_open: bool,
     /// Courbes sur toute la fenêtre (schéma et navigateur masqués).
@@ -115,6 +121,8 @@ impl HydroPneuApp {
             report: None,
             speed: 1.0,
             settings_open: false,
+            pdf_open: false,
+            pdf_sections: report::Sections::default(),
             curves_open: false,
             curves_full: false,
             embedded: false,
@@ -254,6 +262,7 @@ impl HydroPneuApp {
                     Some(curves::PanelAction::Close) => actions.push(Action::ToggleCurves),
                     Some(curves::PanelAction::ExportCsv) => actions.push(Action::ExportCsv),
                     Some(curves::PanelAction::ToggleFull) => actions.push(Action::ToggleCurvesFull),
+                    Some(curves::PanelAction::ExportPdf) => actions.push(Action::ExportPdf),
                     None => {}
                 }
             });
@@ -299,6 +308,9 @@ impl HydroPneuApp {
         }
 
         self.report_window(ctx, &pal);
+        if self.pdf_window(ctx, &pal) {
+            self.export_pdf();
+        }
         if let Some(doc) = self.docs.get_mut(self.active) {
             settings_window::show(ctx, &pal, doc, &mut self.settings_open);
         }
@@ -389,6 +401,74 @@ impl HydroPneuApp {
             });
         if !open {
             self.report = None;
+        }
+    }
+
+    /// Fenêtre du compte rendu PDF ; vrai quand on demande l'export.
+    fn pdf_window(&mut self, ctx: &egui::Context, pal: &Palette) -> bool {
+        if !self.pdf_open {
+            return false;
+        }
+        let recorded = self
+            .docs
+            .get(self.active)
+            .and_then(Document::recording)
+            .is_some_and(|r| !r.is_empty());
+        let mut export = false;
+        let mut open = true;
+        egui::Window::new("Compte rendu PDF")
+            .id(egui::Id::new("hp_pdf"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(340.0)
+            .show(ctx, |ui| {
+                let s = &mut self.pdf_sections;
+                ui.checkbox(&mut s.schema, "Schéma du montage");
+                ui.checkbox(&mut s.settings, "Réglages des composants et du calcul");
+                ui.add_enabled(
+                    recorded,
+                    egui::Checkbox::new(&mut s.values, "Valeurs mesurées, curseurs et calculs"),
+                );
+                ui.add_enabled(
+                    recorded,
+                    egui::Checkbox::new(&mut s.curves, "Courbes (telles qu'affichées)"),
+                );
+                if !recorded {
+                    ui.label(
+                        RichText::new("Démarrer la simulation pour ajouter les mesures et les courbes.")
+                            .size(12.0)
+                            .color(pal.text_dim),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let any = s.schema || s.settings || (recorded && (s.values || s.curves));
+                    if ui.add_enabled(any, egui::Button::new("Exporter…")).clicked() {
+                        export = true;
+                    }
+                });
+            });
+        if export || !open {
+            self.pdf_open = false;
+        }
+        export
+    }
+
+    fn export_pdf(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let pdf = match report::build(doc, self.pdf_sections, &report::today()) {
+            Ok(pdf) => pdf,
+            Err(e) => {
+                self.status = format!("Compte rendu impossible : {e}");
+                return;
+            }
+        };
+        let file_name = format!("{} - compte rendu.pdf", doc.circuit.name);
+        match files::save(None, &file_name, ("Document PDF", "pdf"), &pdf) {
+            Ok(Some(path)) => self.status = format!("Compte rendu exporté : {}", path.display()),
+            Ok(None) => {}
+            Err(e) => self.status = e,
         }
     }
 
@@ -631,6 +711,10 @@ impl HydroPneuApp {
                 self.curves_full = false;
                 return;
             }
+            Action::ExportPdf => {
+                self.pdf_open = true;
+                return;
+            }
             Action::ToggleCurvesFull => {
                 self.curves_full = !self.curves_full;
                 self.curves_open = true;
@@ -727,6 +811,7 @@ impl HydroPneuApp {
             | Action::CalcSettings
             | Action::ToggleCurves
             | Action::ToggleCurvesFull
+            | Action::ExportPdf
             | Action::ExportCsv => {}
         }
     }
@@ -768,6 +853,14 @@ impl HydroPneuApp {
                     .clicked()
                 {
                     actions.push(Action::ExportSvg);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Compte rendu PDF…"))
+                    .on_hover_text("Schéma, réglages, valeurs mesurées et courbes")
+                    .clicked()
+                {
+                    actions.push(Action::ExportPdf);
                     ui.close();
                 }
                 if ui
@@ -1035,6 +1128,40 @@ mod tests {
         let run = doc.run.as_mut().unwrap();
         run.advance(&doc.circuit, seconds).unwrap();
         app
+    }
+
+    #[test]
+    fn pdf_report_has_every_section() {
+        let mut app = running_app(3.0);
+        app.docs[0].run.as_mut().unwrap().running = false;
+        {
+            let (rec, view) = app.docs[0].curves_parts();
+            let rec = rec.unwrap();
+            let find = |p| rec.channels.iter().position(|c| c.probe == p).unwrap();
+            let (pos, speed) = (find(recording::Probe::RodPosition), find(recording::Probe::RodSpeed));
+            let target = curves::layout(rec, view)
+                .iter()
+                .find(|g| g.channels.contains(&pos))
+                .unwrap()
+                .id;
+            view.assign(rec, speed, target);
+            view.a = Some(0.5);
+            view.b = Some(2.5);
+            view.analysed = Some(rec.channels[pos].key());
+        }
+        let pdf = report::build(&app.docs[0], report::Sections::default(), "16/12/2026").unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        if let Ok(path) = std::env::var("HYDROPNEU_PDF") {
+            std::fs::write(path, &pdf).unwrap();
+        }
+        let text = String::from_utf8_lossy(&pdf);
+        let pages = text.matches("/Type /Page").count() + text.matches("/Type/Page").count()
+            - text.matches("/Type /Pages").count()
+            - text.matches("/Type/Pages").count();
+        assert!(pages >= 3, "schéma, réglages, courbes : {pages} pages");
+        // Sans mesures : schéma et réglages seulement.
+        let bare = Document::new(hydropneu_core::examples::montage1());
+        assert!(report::build(&bare, report::Sections::default(), "16/12/2026").is_ok());
     }
 
     #[test]
@@ -1580,7 +1707,7 @@ mod glyph_tests {
     /// installées (sinon egui affiche un carré vide).
     #[test]
     fn every_ui_glyph_exists() {
-        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ—↓±–";
+        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ—↓±–📄";
         let ctx = egui::Context::default();
         hydropneu_ui::fonts::install(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |_| {});

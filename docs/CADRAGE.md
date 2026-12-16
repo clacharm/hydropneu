@@ -602,4 +602,13 @@ Réglé le 16/12/2026 :
    (dernière sortie de la bande ±5 % de l'écart), dépassement, avec repères
    sur la courbe. Panneau en plein écran (Échap pour revenir). Réglages
    gardés d'un essai à l'autre.
+   Compte rendu PDF (16/12/2026) : Fichier, onglet Mesures ou panneau des
+   courbes ; parties au choix. Schéma vectoriel (même dessin que l'export
+   SVG), réglages de chaque composant (paramètres, commande, grandeurs
+   calculées) et du calcul, valeurs mesurées (fin, minimum, maximum,
+   moyenne), curseurs A et B, calculs sur la voie choisie, courbes en A4
+   paysage telles qu'affichées (graphes, zoom, couleurs, repères). Écrit par
+   krilla (pur Rust, wasm compris), texte vectoriel en IBM Plex intégrée en
+   sous-ensemble ; mise en page du texte par egui, courbes peintes hors
+   écran par le panneau lui-même.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

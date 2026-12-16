@@ -13,6 +13,7 @@ path = "src/main.rs"
 egui.workspace = true
 eframe.workspace = true
 log.workspace = true
+krilla.workspace = true
 hydropneu-core.workspace = true
 hydropneu-symbols.workspace = true
 hydropneu-format.workspace = true

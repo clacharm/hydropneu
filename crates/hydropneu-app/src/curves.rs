@@ -23,6 +23,7 @@ pub enum PanelAction {
     Close,
     /// Panneau sur toute la fenêtre, ou retour sous le schéma.
     ToggleFull,
+    ExportPdf,
 }
 
 /// Couleurs des voies, dans un ordre fixe (rang de la voie) :
@@ -297,6 +298,13 @@ pub fn show(
                 action = Some(PanelAction::ToggleFull);
             }
             if ui
+                .add_enabled(has_data, egui::Button::new("PDF…"))
+                .on_hover_text("Compte rendu : schéma, réglages, valeurs, calculs et ces courbes")
+                .clicked()
+            {
+                action = Some(PanelAction::ExportPdf);
+            }
+            if ui
                 .add_enabled(has_data, egui::Button::new("Exporter en CSV…"))
                 .on_hover_text("Toutes les voies, une ligne par échantillon : à ouvrir dans un tableur")
                 .clicked()
@@ -359,6 +367,54 @@ pub fn show(
         );
     });
     action
+}
+
+/// Courbes à imprimer : les graphes tels que réglés (voies, zoom, curseurs,
+/// couleurs, repères des calculs), sans survol, légende dessous.
+pub fn print(ui: &mut Ui, pal: &Palette, rec: &Recording, view: &CurvesView) {
+    let graphs = layout(rec, view);
+    let mut legend: Vec<(Color32, bool, String)> = Vec::new();
+    for (n, g) in graphs.iter().enumerate() {
+        for &c in &g.channels {
+            let ch = &rec.channels[c];
+            if view.shown(&ch.key()) {
+                legend.push((
+                    view.color(pal, rec, c),
+                    g.side(ch.unit()) == 1,
+                    format!("{} ({}) — graphe {}", ch.label(), ch.unit().symbol(), n + 1),
+                ));
+            }
+        }
+    }
+    const ROW: f32 = 16.0;
+    const COL: f32 = 230.0;
+    let full = ui.available_rect_before_wrap();
+    let per_row = ((full.width() / COL).floor() as usize).max(1);
+    let legend_h = legend.len().div_ceil(per_row) as f32 * ROW + 8.0;
+    let plot = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - legend_h));
+    let geo = geometry(rec, view, &graphs, plot);
+    paint(ui, pal, rec, view, &geo, None);
+    let painter = ui.painter();
+    for (k, (color, dashed, text)) in legend.iter().enumerate() {
+        let at = pos2(
+            full.left() + AXIS_LEFT + (k % per_row) as f32 * COL,
+            plot.bottom() + 8.0 + (k / per_row) as f32 * ROW + ROW / 2.0,
+        );
+        swatch(
+            painter,
+            Rect::from_center_size(at + vec2(10.0, 0.0), vec2(20.0, 2.0)),
+            *color,
+            *dashed,
+        );
+        painter.text(
+            at + vec2(26.0, 0.0),
+            Align2::LEFT_CENTER,
+            text,
+            FontId::proportional(11.0),
+            pal.text,
+        );
+    }
+    ui.allocate_rect(full, Sense::hover());
 }
 
 fn hint(ui: &mut Ui, pal: &Palette, text: &str) {
@@ -1079,7 +1135,7 @@ fn paint(ui: &Ui, pal: &Palette, rec: &Recording, view: &CurvesView, geo: &Optio
         [pos2(x, geo.rect.top()), pos2(x, bottom)],
         Stroke::new(1.0_f32, pal.text_dim),
     );
-    let label = painter.layout_no_wrap(format!("t = {} s", fr(rec.times[i], 2)), small.clone(), pal.text);
+    let label = painter.layout_no_wrap(format!("t = {} s", fr(rec.times[i], 3)), small.clone(), pal.text);
     let r = Rect::from_center_size(
         pos2(
             x.clamp(geo.left + 30.0, geo.right - 30.0),
@@ -1134,7 +1190,7 @@ fn side_of(panel: &Panel, rec: &Recording, c: usize) -> usize {
 
 /// Intervalle des calculs : A–B s'ils sont posés, sinon la vue affichée
 /// (bornée à l'enregistrement).
-fn calc_interval(rec: &Recording, view: &CurvesView, shown: (f64, f64)) -> Option<(f64, f64, bool)> {
+pub(crate) fn calc_interval(rec: &Recording, view: &CurvesView, shown: (f64, f64)) -> Option<(f64, f64, bool)> {
     if let Some((a, b)) = view.interval() {
         return (b > a).then_some((a, b, true));
     }
@@ -1145,7 +1201,7 @@ fn calc_interval(rec: &Recording, view: &CurvesView, shown: (f64, f64)) -> Optio
 
 /// Voie des calculs : celle choisie si elle est affichée, sinon la première
 /// affichée.
-fn analysed_index(rec: &Recording, view: &CurvesView) -> Option<usize> {
+pub(crate) fn analysed_index(rec: &Recording, view: &CurvesView) -> Option<usize> {
     let shown = |i: &usize| view.shown(&rec.channels[*i].key());
     view.analysed
         .and_then(|k| rec.channels.iter().position(|c| c.key() == k))
@@ -1223,7 +1279,7 @@ fn marks(painter: &egui::Painter, pal: &Palette, rec: &Recording, view: &CurvesV
 }
 
 /// Unité d'une pente : « bar/s », « (L/min)/s ».
-fn per_second(unit: Unit) -> String {
+pub(crate) fn per_second(unit: Unit) -> String {
     let s = unit.symbol();
     if s.contains('/') {
         if unit == Unit::CmPerS {
@@ -1234,6 +1290,62 @@ fn per_second(unit: Unit) -> String {
     } else {
         format!("{s}/s")
     }
+}
+
+/// Résultats des calculs sur une voie, prêts à afficher ou imprimer.
+pub(crate) struct CalcRows {
+    pub stats: Vec<(String, String)>,
+    pub step: Vec<(String, String)>,
+    /// Pourquoi la réponse à un échelon manque ou est incomplète.
+    pub step_note: Option<&'static str>,
+}
+
+/// Calculs sur la voie `c` entre `a` et `b` ; réponse à un échelon
+/// seulement entre les curseurs A et B (`between`).
+pub(crate) fn calc_rows(rec: &Recording, c: usize, a: f64, b: f64, between: bool) -> CalcRows {
+    let unit = rec.channels[c].unit();
+    let (times, values) = (&rec.times, &rec.values[c]);
+    let d = unit.decimals();
+    let sym = unit.symbol();
+    let row = |name: &str, value: String| (name.to_owned(), value);
+    let mut out = CalcRows {
+        stats: Vec::new(),
+        step: Vec::new(),
+        step_note: None,
+    };
+    if let Some(s) = analysis::stats(times, values, a, b) {
+        let slope = |v: Option<f64>| v.map_or("—".to_owned(), |v| format!("{} {}", fr(v, d + 1), per_second(unit)));
+        out.stats = vec![
+            row("Moyenne", format!("{} {sym}", fr(s.mean, d))),
+            row("Minimum", format!("{} {sym} à {} s", fr(s.min, d), fr(s.t_min, 3))),
+            row("Maximum", format!("{} {sym} à {} s", fr(s.max, d), fr(s.t_max, 3))),
+            row("Écart max − min", format!("{} {sym}", fr(s.max - s.min, d))),
+            row("Pente A → B", slope(s.slope_ab)),
+            row("Pente (régression)", slope(s.slope_fit)),
+        ];
+    }
+    if !between {
+        out.step_note =
+            Some("Poser A à l'instant de l'échelon et B quand la courbe s'est stabilisée (B donne la valeur finale).");
+        return out;
+    }
+    match analysis::step_response(times, values, a, b) {
+        None => out.step_note = Some("Pas de variation entre A et B."),
+        Some(s) => {
+            let secs = |v: Option<f64>| v.map_or("—".to_owned(), |v| format!("{} s", fr(v, 3)));
+            out.step = vec![
+                row("Valeur initiale (A)", format!("{} {sym}", fr(s.initial, d))),
+                row("Valeur finale (B)", format!("{} {sym}", fr(s.last, d))),
+                row("Temps de montée 10–90 %", secs(s.rise_time())),
+                row("Temps de réponse à 5 %", secs(s.settling_time())),
+                row("Dépassement", format!("{} %", fr(s.overshoot_pct, 1))),
+            ];
+            if s.t_settle.is_none() {
+                out.step_note = Some("Pas encore dans la bande ±5 % en B : placer B plus loin.");
+            }
+        }
+    }
+    out
 }
 
 /// Colonne des calculs : curseurs, valeurs en A et B, calculs sur une voie.
@@ -1309,57 +1421,22 @@ fn calculations(ui: &mut Ui, pal: &Palette, rec: &Recording, view: &mut CurvesVi
     } else {
         format!("Sur la vue affichée ({} s → {} s)", fr(a, 2), fr(b, 2))
     }));
-    let (times, values) = (&rec.times, &rec.values[c]);
-    let d = unit.decimals();
-    let sym = unit.symbol();
-    let row = |ui: &mut Ui, name: &str, value: String| {
-        ui.label(name);
-        ui.label(RichText::new(value).monospace());
-        ui.end_row();
+    let rows = calc_rows(rec, c, a, b, between);
+    let grid = |ui: &mut Ui, id: &str, rows: &[(String, String)]| {
+        egui::Grid::new(id).num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
+            for (name, value) in rows {
+                ui.label(name);
+                ui.label(RichText::new(value).monospace());
+                ui.end_row();
+            }
+        });
     };
-    if let Some(s) = analysis::stats(times, values, a, b) {
-        egui::Grid::new("hp_stats")
-            .num_columns(2)
-            .spacing([10.0, 2.0])
-            .show(ui, |ui| {
-                row(ui, "Moyenne", format!("{} {sym}", fr(s.mean, d)));
-                row(ui, "Minimum", format!("{} {sym} à {} s", fr(s.min, d), fr(s.t_min, 2)));
-                row(ui, "Maximum", format!("{} {sym} à {} s", fr(s.max, d), fr(s.t_max, 2)));
-                row(ui, "Écart max − min", format!("{} {sym}", fr(s.max - s.min, d)));
-                let slope =
-                    |v: Option<f64>| v.map_or("—".to_owned(), |v| format!("{} {}", fr(v, d + 1), per_second(unit)));
-                row(ui, "Pente A → B", slope(s.slope_ab));
-                row(ui, "Pente (régression)", slope(s.slope_fit));
-            });
-    }
+    grid(ui, "hp_stats", &rows.stats);
     ui.add_space(6.0);
     ui.label(RichText::new("Réponse à un échelon").strong().size(12.5));
-    if !between {
-        ui.label(dim(
-            "Poser A à l'instant de l'échelon et B quand la courbe s'est stabilisée (B donne la valeur finale).",
-        ));
-    } else {
-        match analysis::step_response(times, values, a, b) {
-            None => {
-                ui.label(dim("Pas de variation entre A et B."));
-            }
-            Some(s) => {
-                let secs = |v: Option<f64>| v.map_or("—".to_owned(), |v| format!("{} s", fr(v, 3)));
-                egui::Grid::new("hp_echelon")
-                    .num_columns(2)
-                    .spacing([10.0, 2.0])
-                    .show(ui, |ui| {
-                        row(ui, "Valeur initiale (A)", format!("{} {sym}", fr(s.initial, d)));
-                        row(ui, "Valeur finale (B)", format!("{} {sym}", fr(s.last, d)));
-                        row(ui, "Temps de montée 10–90 %", secs(s.rise_time()));
-                        row(ui, "Temps de réponse à 5 %", secs(s.settling_time()));
-                        row(ui, "Dépassement", format!("{} %", fr(s.overshoot_pct, 1)));
-                    });
-                if s.t_settle.is_none() {
-                    ui.label(dim("Pas encore dans la bande ±5 % en B : placer B plus loin."));
-                }
-            }
-        }
+    grid(ui, "hp_echelon", &rows.step);
+    if let Some(note) = rows.step_note {
+        ui.label(dim(note));
     }
     ui.add_space(4.0);
     let mut show_marks = !view.hide_marks;
