@@ -65,6 +65,10 @@ pub fn commands() -> Vec<(String, Action)> {
             ("Pause de la simulation (Espace)", Action::SimPause),
             ("Simulation pas à pas", Action::SimStep),
             ("Arrêter la simulation", Action::SimStop),
+            (
+                "Paramètres du calcul (fluide, clapets, frottements)",
+                Action::CalcSettings,
+            ),
         ]
         .map(|(l, a)| (l.to_owned(), a)),
     );
@@ -303,6 +307,12 @@ fn simulation_tab(ui: &mut Ui, pal: &Palette, sim: Status, action: &mut Option<A
         });
     });
     group(ui, pal, "Contrôle", |ui| {
+        if ribbon_button(ui, pal, "Paramètres\ndu calcul", true, glyph_icon("⚙", pal.text))
+            .on_hover_text("Fluide, sections internes des clapets, frottements, pas de calcul…")
+            .clicked()
+        {
+            *action = Some(Action::CalcSettings);
+        }
         if ribbon_button(ui, pal, "Vérifier\nle schéma", true, glyph_icon("✔", pal.ok))
             .on_hover_text("Orifices libres, réservoir manquant…")
             .clicked()

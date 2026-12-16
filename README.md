@@ -26,7 +26,10 @@ sélectionne (Suppr pour l'effacer).
 démarrer / mettre en pause). Les distributeurs se manœuvrent au clic pendant
 la simulation ; conduites colorées selon la pression, tiges animées, mesures
 (pressions, débits, position et vitesse de tige) dans le panneau Propriétés
-du composant sélectionné. Valeurs du TP1 retrouvées à ±2 %
+du composant sélectionné. Les grandeurs communes du calcul (huile, coefficient de débit, sections
+internes des clapets, frottements, pas de calcul) se règlent dans
+Simulation → Paramètres du calcul et sont enregistrées avec le montage.
+Valeurs du TP1 retrouvées à ±2 %
 (`cargo test -j 4 -p hydropneu-core sim`).
 
 Convertir un montage Hydro+Pneu en image, sans l'interface :

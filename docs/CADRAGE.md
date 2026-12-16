@@ -534,8 +534,11 @@ Réglé le 16/12/2026 :
    charge motrice retenue en échappement ; les 19 montages `.h+p` simulés.
    Interface : ▶ ⏸ ⏭ ⏹ (Espace), vitesse × 0,1 à × 10, conduites colorées
    selon la pression, tiges animées, mesures dans les propriétés.
-   Constantes non réglables (Cd, sections des clapets, volumes de conduite,
-   frottements) : `sim/laws.rs`.
+   Grandeurs non portées par les composants (fluide, Cd, sections internes
+   des clapets, volumes de conduite, frottements, pas maximal) : fenêtre
+   « Paramètres du calcul » (onglet Simulation), enregistrées avec le montage
+   (`settings` du `.hpn`, omis s'ils sont ceux par défaut) ; seules les
+   constantes de lissage numérique restent dans `sim/laws.rs`.
 4. **Fait (16/12/2026)** — Éditeur de schéma : tracé des conduites à la souris
    (orifice libre → orifice libre, ou piquage sur une conduite existante avec
    pose automatique d'un T), sélection et suppression d'une conduite (le T

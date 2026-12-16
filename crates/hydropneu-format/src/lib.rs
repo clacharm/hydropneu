@@ -87,6 +87,16 @@ mod tests {
     }
 
     #[test]
+    fn calculation_settings_are_saved_only_when_changed() {
+        let mut c = montage1();
+        assert!(!to_string(&c).unwrap().contains("settings"));
+        c.settings.valve_section_mm2 = 35.0;
+        let text = to_string(&c).unwrap();
+        assert!(text.contains("\"valve_section_mm2\": 35.0"));
+        assert_eq!(from_str(&text).unwrap(), c);
+    }
+
+    #[test]
     fn rejects_other_modules_and_newer_versions() {
         let text = to_string(&montage1()).unwrap();
         let other = text.replace("\"hydropneu\"", "\"elen\"");

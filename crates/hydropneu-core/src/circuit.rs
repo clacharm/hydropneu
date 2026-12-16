@@ -117,6 +117,9 @@ pub struct Circuit {
     pub connections: Vec<Connection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub couplings: Vec<CouplingLink>,
+    /// Paramètres du calcul ; omis du fichier s'ils sont ceux par défaut.
+    #[serde(default, skip_serializing_if = "crate::settings::Settings::is_default")]
+    pub settings: crate::settings::Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

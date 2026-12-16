@@ -22,10 +22,8 @@ use crate::catalog::{ComponentKind, Params, PortDomain, ValveCenter, ValvePositi
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 
-pub use laws::{BULK_MODULUS, RHO};
+pub use laws::Laws;
 
-/// Pas de temps maximal (s) : assez fin pour l'animation et les transitoires.
-const H_MAX: f64 = 2.0e-3;
 /// Pas de temps minimal (s) avant de déclarer l'échec.
 const H_MIN: f64 = 1.0e-9;
 const MAX_NEWTON: usize = 25;
@@ -88,6 +86,8 @@ struct Element {
 }
 
 pub struct Simulation {
+    /// Paramètres du calcul, relus à chaque avance (réglables en marche).
+    laws: Laws,
     /// Nœud fixé à la pression atmosphérique (réservoir).
     fixed: Vec<bool>,
     /// Inconnue de chaque nœud (aucune pour un nœud fixé).
@@ -357,6 +357,7 @@ impl Simulation {
             });
         }
         let mut sim = Self {
+            laws: Laws::from(&circuit.settings),
             fixed,
             var,
             port_node,
@@ -378,6 +379,7 @@ impl Simulation {
     /// Relit les réglages (positions des distributeurs, tarages, vitesses des
     /// moteurs…) sans toucher à l'état.
     fn refresh(&mut self, circuit: &Circuit) {
+        self.laws = Laws::from(&circuit.settings);
         for el in &mut self.elements {
             if let Some(c) = circuit.component(el.id) {
                 el.params = c.params.clone();
@@ -413,12 +415,12 @@ impl Simulation {
         self.refresh(circuit);
         let end = self.time + dt;
         while self.time < end - 1.0e-12 {
-            let h = self.h.min(end - self.time).min(H_MAX);
+            let h = self.h.min(end - self.time).min(self.laws.h_max);
             match self.step(h) {
                 Some(iterations) => {
                     self.time += h;
                     if iterations <= 4 {
-                        self.h = (self.h * 1.5).min(H_MAX);
+                        self.h = (self.h * 1.5).min(self.laws.h_max);
                     }
                 }
                 None => {
@@ -441,17 +443,17 @@ impl Simulation {
     /// Volume d'huile de chaque nœud (conduites et chambres de vérin) pour
     /// les positions de tige de `u`.
     fn volumes(&self, u: &[f64]) -> Vec<f64> {
-        let mut vol = vec![laws::PIPE_VOLUME; self.fixed.len()];
+        let mut vol = vec![self.laws.pipe_volume; self.fixed.len()];
         for el in &self.elements {
             let (Some((a_cap, a_rod, stroke)), Some(m)) = (cylinder_geometry(&el.params), el.mech) else {
                 continue;
             };
             let x = u[m].clamp(0.0, stroke);
             if let Some(&n) = el.nodes.first().filter(|n| **n != usize::MAX) {
-                vol[n] += laws::DEAD_VOLUME + a_cap * x;
+                vol[n] += self.laws.dead_volume + a_cap * x;
             }
             if let Some(&n) = el.nodes.get(1).filter(|n| **n != usize::MAX) {
-                vol[n] += laws::DEAD_VOLUME + a_rod * (stroke - x);
+                vol[n] += self.laws.dead_volume + a_rod * (stroke - x);
             }
         }
         vol
@@ -459,10 +461,10 @@ impl Simulation {
 
     /// Huile stockée dans chaque nœud libre (compressibilité, accumulateurs).
     fn stored(&self, volumes: &[f64], p: &[f64], node: usize) -> f64 {
-        let mut s = laws::stored_volume(volumes[node], p[node]);
+        let mut s = self.laws.stored_volume(volumes[node], p[node]);
         for &(n, v, p0) in &self.accumulators {
             if n == node {
-                s += laws::accumulator_oil(v, p0, p[node]);
+                s += self.laws.accumulator_oil(v, p0, p[node]);
             }
         }
         s
@@ -470,7 +472,7 @@ impl Simulation {
 
     /// Débits entrant dans un composant par chacun de ses orifices (m³/s), et
     /// dérivées mécaniques : (accélération de la tige, ou du moteur).
-    fn element_flows(el: &Element, p: &[f64], u: &[f64], flows: &mut [f64; 4]) -> f64 {
+    fn element_flows(laws: &Laws, el: &Element, p: &[f64], u: &[f64], flows: &mut [f64; 4]) -> f64 {
         *flows = [0.0; 4];
         let kind = el.params.kind();
         let pr = |port: &str| {
@@ -496,14 +498,14 @@ impl Simulation {
             }
             Params::Valve22 { .. } | Params::Valve32 { .. } | Params::Valve42 { .. } | Params::Valve43 { .. } => {
                 for (a, b) in valve_passages(&el.params) {
-                    through(a, b, laws::orifice(laws::VALVE_AREA, pr(a) - pr(b)), flows);
+                    through(a, b, laws.orifice(laws.valve_area, pr(a) - pr(b)), flows);
                 }
                 0.0
             }
             Params::CheckValve { cracking_pressure_bar } => {
                 let dp = pr("in") - pr("out");
-                let open = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws::CHECK_BAND);
-                through("in", "out", laws::orifice(laws::CHECK_AREA * open, dp), flows);
+                let open = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws.check_band);
+                through("in", "out", laws.orifice(laws.check_area * open, dp), flows);
                 0.0
             }
             Params::PilotCheckValve {
@@ -511,44 +513,44 @@ impl Simulation {
                 pilot_ratio,
             } => {
                 let dp = pr("in") - pr("out");
-                let free = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws::CHECK_BAND);
+                let free = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws.check_band);
                 let piloted = laws::opening(pr("X") * pilot_ratio - pr("out"), 0.0, 5.0e5);
                 through(
                     "in",
                     "out",
-                    laws::orifice(laws::CHECK_AREA * free.max(piloted), dp),
+                    laws.orifice(laws.check_area * free.max(piloted), dp),
                     flows,
                 );
                 0.0
             }
             Params::ReliefValve { cracking_pressure_bar } => {
                 let dp = pr("in") - pr("out");
-                let open = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws::PRESSURE_OVERRIDE);
-                through("in", "out", laws::orifice(laws::PRESSURE_VALVE_AREA * open, dp), flows);
+                let open = laws::opening(dp, cracking_pressure_bar * 1.0e5, laws.pressure_override);
+                through("in", "out", laws.orifice(laws.pressure_valve_area * open, dp), flows);
                 0.0
             }
             Params::SequenceValve { opening_pressure_bar } => {
-                let open = laws::opening(pr("in"), opening_pressure_bar * 1.0e5, laws::PRESSURE_OVERRIDE);
+                let open = laws::opening(pr("in"), opening_pressure_bar * 1.0e5, laws.pressure_override);
                 let dp = pr("in") - pr("out");
-                through("in", "out", laws::orifice(laws::PRESSURE_VALVE_AREA * open, dp), flows);
+                through("in", "out", laws.orifice(laws.pressure_valve_area * open, dp), flows);
                 0.0
             }
             Params::PressureReducingValve { set_pressure_bar } => {
-                let open = laws::opening(set_pressure_bar * 1.0e5 - pr("out"), 0.0, laws::PRESSURE_OVERRIDE);
+                let open = laws::opening(set_pressure_bar * 1.0e5 - pr("out"), 0.0, laws.pressure_override);
                 let dp = pr("in") - pr("out");
-                through("in", "out", laws::orifice(laws::PRESSURE_VALVE_AREA * open, dp), flows);
+                through("in", "out", laws.orifice(laws.pressure_valve_area * open, dp), flows);
                 0.0
             }
             Params::Throttle { section_mm2 } => {
                 let dp = pr("in") - pr("out");
-                through("in", "out", laws::orifice(mm2_to_m2(section_mm2), dp), flows);
+                through("in", "out", laws.orifice(mm2_to_m2(section_mm2), dp), flows);
                 0.0
             }
             Params::FlowRestrictor { section_mm2 } => {
                 let dp = pr("in") - pr("out");
                 // Passage étranglé dans les deux sens, clapet libre de la sortie vers l'entrée.
-                let check = laws::CHECK_AREA * laws::opening(-dp, 0.3e5, laws::CHECK_BAND);
-                let q = laws::orifice(mm2_to_m2(section_mm2), dp) + laws::orifice(check, dp);
+                let check = laws.check_area * laws::opening(-dp, 0.3e5, laws.check_band);
+                let q = laws.orifice(mm2_to_m2(section_mm2), dp) + laws.orifice(check, dp);
                 through("in", "out", q, flows);
                 0.0
             }
@@ -556,11 +558,11 @@ impl Simulation {
                 let dp = pr("in") - pr("out");
                 let area = mm2_to_m2(section_mm2);
                 // La balance plafonne le débit à celui de l'orifice sous REGULATOR_DP.
-                let q_set = laws::orifice(area, laws::REGULATOR_DP);
-                let x = laws::orifice(area, dp) / q_set;
+                let q_set = laws.orifice(area, laws.regulator_dp);
+                let x = laws.orifice(area, dp) / q_set;
                 let regulated = q_set * x / (1.0 + x.powi(4)).powf(0.25);
-                let check = laws::CHECK_AREA * laws::opening(-dp, 0.3e5, laws::CHECK_BAND);
-                through("in", "out", regulated + laws::orifice(check, dp), flows);
+                let check = laws.check_area * laws::opening(-dp, 0.3e5, laws.check_band);
+                through("in", "out", regulated + laws.orifice(check, dp), flows);
                 0.0
             }
             Params::Filter {
@@ -568,7 +570,7 @@ impl Simulation {
                 clogging_pct,
                 ..
             } => {
-                let r = laws::FILTER_DP * (1.0 + 3.0 * clogging_pct / 100.0) / lpm_to_m3s(nominal_flow_lpm.max(0.1));
+                let r = laws.filter_dp * (1.0 + 3.0 * clogging_pct / 100.0) / lpm_to_m3s(nominal_flow_lpm.max(0.1));
                 through("in", "out", (pr("in") - pr("out")) / r, flows);
                 0.0
             }
@@ -581,8 +583,8 @@ impl Simulation {
                 };
                 let (x, v) = (u[m], u[m + 1]);
                 let load = load_mass(&el.params);
-                let mass = laws::PISTON_MASS + load;
-                let mut force = -laws::friction(v) + laws::stop_force(x, v, stroke, mass);
+                let mass = laws.piston_mass + load;
+                let mut force = -laws.friction(v) + laws::stop_force(x, v, stroke, mass);
                 let p_cap = el.nodes.first().filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n]);
                 let p_rod = el.nodes.get(1).filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n]);
                 flows[0] = a_cap * v;
@@ -619,8 +621,8 @@ impl Simulation {
                 through("A", "B", d * w + leak * dp, flows);
                 let torque = d * dp * mechanical_efficiency_pct / 100.0
                     - load_torque_nm * (w / 0.5).tanh()
-                    - laws::MOTOR_DAMPING * w;
-                torque / laws::MOTOR_INERTIA
+                    - laws.motor_damping * w;
+                torque / laws.motor_inertia
             }
             _ => 0.0,
         }
@@ -632,7 +634,7 @@ impl Simulation {
         let mut net = vec![0.0; self.fixed.len()];
         let mut flows = [0.0; 4];
         for el in &self.elements {
-            let accel = Self::element_flows(el, &p, u, &mut flows);
+            let accel = Self::element_flows(&self.laws, el, &p, u, &mut flows);
             for (k, &n) in el.nodes.iter().enumerate().take(4) {
                 if n != usize::MAX {
                     net[n] -= flows[k];
@@ -649,7 +651,7 @@ impl Simulation {
         }
         for (node, v) in self.var.iter().enumerate() {
             if let Some(i) = v {
-                let gain = BULK_MODULUS / volumes[node];
+                let gain = self.laws.beta / volumes[node];
                 r[*i] = gain * (self.stored(volumes, &p, node) - self.stored(volumes, p0, node) - h * net[node]);
             }
         }
@@ -731,7 +733,7 @@ impl Simulation {
         let mut flows = [0.0; 4];
         self.port_flow.clear();
         for el in &self.elements {
-            Self::element_flows(el, &p, &self.u, &mut flows);
+            Self::element_flows(&self.laws, el, &p, &self.u, &mut flows);
             for (k, spec) in el.params.kind().ports().iter().enumerate().take(4) {
                 if spec.domain == PortDomain::Hydraulic {
                     self.port_flow.insert((el.id, spec.id), flows[k]);

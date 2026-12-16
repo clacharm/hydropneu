@@ -154,7 +154,8 @@ fn meter_in_speed(params: Params, load_kg: f64) -> f64 {
 fn flow_regulator_keeps_the_speed_whatever_the_load() {
     let reg = Params::FlowRegulator { section_mm2: 1.06 };
     let (free, loaded) = (meter_in_speed(reg.clone(), 0.0), meter_in_speed(reg, 4000.0));
-    let q_set = laws::orifice(1.06e-6, laws::REGULATOR_DP);
+    let laws = Laws::default();
+    let q_set = laws.orifice(1.06e-6, laws.regulator_dp);
     let expected = q_set / piston_area(100.0) * 1.0e3;
     assert!(within(free, expected, 5.0), "vitesse {free} mm/s, attendu {expected}");
     assert!(within(loaded, free, 5.0), "à vide {free}, chargé {loaded}");
@@ -209,4 +210,19 @@ fn driving_load_runs_away_with_meter_in_and_is_held_with_meter_out() {
     // Échappement : la contre-pression retient la charge.
     assert!(v_out < v_in / 2.0, "admission {v_in} mm/s, échappement {v_out} mm/s");
     assert!(p_out > -0.5, "cavitation en échappement : {p_out} bar");
+}
+
+#[test]
+fn calculation_settings_take_effect() {
+    // Plus de surpression pour ouvrir le limiteur : pression plus haute au
+    // même débit, et le réglage s'applique pendant la simulation.
+    let mut c = montage1();
+    let pump = find(&c, K::FixedPump);
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 1.0).unwrap();
+    let p_default = sim.pressure_bar(&c, &PortRef::new(pump, "out")).unwrap();
+    c.settings.pressure_override_bar = 30.0;
+    sim.advance(&c, 1.0).unwrap();
+    let p_soft = sim.pressure_bar(&c, &PortRef::new(pump, "out")).unwrap();
+    assert!(p_soft > p_default + 1.0, "{p_default} → {p_soft}");
 }

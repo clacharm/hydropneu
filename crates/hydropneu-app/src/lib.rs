@@ -10,6 +10,7 @@ mod document;
 mod files;
 mod navigator;
 mod ribbon;
+mod settings_window;
 mod simulation;
 
 use egui::{vec2, Align, Frame, Key, Layout, Margin, RichText, Sense, Ui};
@@ -48,6 +49,8 @@ pub enum Action {
     SimStop,
     /// Facteur de vitesse, indice dans `simulation::SPEEDS`.
     SimSpeed(usize),
+    /// Ouvrir ou fermer la fenêtre des paramètres du calcul.
+    CalcSettings,
 }
 
 /// Compte rendu d'un import Hydro+Pneu, affiché jusqu'à fermeture.
@@ -69,6 +72,8 @@ pub struct HydroPneuApp {
     report: Option<Report>,
     /// Facteur de vitesse des simulations.
     speed: f64,
+    /// Fenêtre « Paramètres du calcul » ouverte.
+    settings_open: bool,
     /// Installer les polices Plex (exécutable autonome) ; faux dans ELEXIA,
     /// dont le lanceur garde ses polices.
     own_fonts: bool,
@@ -94,6 +99,7 @@ impl HydroPneuApp {
             inbox: files::Inbox::default(),
             report: None,
             speed: 1.0,
+            settings_open: false,
             own_fonts: true,
         }
     }
@@ -201,6 +207,9 @@ impl HydroPneuApp {
             });
 
         self.report_window(ctx, &pal);
+        if let Some(doc) = self.docs.get_mut(self.active) {
+            settings_window::show(ctx, &pal, doc, &mut self.settings_open);
+        }
         if let Some(msg) = self.doc().and_then(|d| d.message.take()) {
             self.status = msg;
         }
@@ -494,6 +503,10 @@ impl HydroPneuApp {
                 self.run_simulation(action);
                 return;
             }
+            Action::CalcSettings => {
+                self.settings_open = !self.settings_open;
+                return;
+            }
             _ => {}
         }
         let Some(doc) = self.docs.get_mut(self.active) else {
@@ -577,7 +590,8 @@ impl HydroPneuApp {
             | Action::SimPause
             | Action::SimStep
             | Action::SimStop
-            | Action::SimSpeed(_) => {}
+            | Action::SimSpeed(_)
+            | Action::CalcSettings => {}
         }
     }
 
@@ -831,6 +845,20 @@ mod tests {
     }
 
     #[test]
+    fn calculation_settings_window_opens_and_draws() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::CalcSettings, &ctx);
+        assert!(app.settings_open);
+        app.docs[0].circuit.settings.valve_section_mm2 = 40.0;
+        run_frame(&mut app, &ctx);
+        run_frame(&mut app, &ctx);
+        assert!(app.settings_open);
+        app.run(Action::CalcSettings, &ctx);
+        assert!(!app.settings_open);
+    }
+
+    #[test]
     fn an_incomplete_circuit_does_not_start() {
         let ctx = egui::Context::default();
         let mut app = HydroPneuApp::new();
@@ -956,7 +984,7 @@ mod glyph_tests {
     /// installées (sinon egui affiche un carré vide).
     #[test]
     fn every_ui_glyph_exists() {
-        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µ";
+        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ";
         let ctx = egui::Context::default();
         hydropneu_ui::fonts::install(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |_| {});
