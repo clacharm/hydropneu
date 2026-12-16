@@ -1076,7 +1076,11 @@ mod tests {
         frame(&mut app, vec![button(egui::pos2(700.0, 600.0), false)]);
         let a = app.docs[0].curves.a.expect("A posé");
         assert!(a > zoom.t.0 && a < zoom.t.1, "{a}");
-        assert!(((a / 0.01).round() * 0.01 - a).abs() < 1e-9, "sur un échantillon : {a}");
+        let period = recording::PERIOD_S;
+        assert!(
+            ((a / period).round() * period - a).abs() < 1e-9,
+            "sur un échantillon : {a}"
+        );
 
         // Double-clic : zoom complet ; le zoom précédent reste accessible.
         for pressed in [true, false, true, false] {
@@ -1106,7 +1110,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = running_app(1.0);
         let n = app.docs[0].recording().unwrap().times.len();
-        assert_eq!(n, 101);
+        assert_eq!(n, (1.0 / recording::PERIOD_S).round() as usize + 1);
         // L'onglet Mesures ouvre le panneau ; il se dessine en marche.
         app.tab = RibbonTab::Measures;
         app.curves_open = true;

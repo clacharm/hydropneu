@@ -771,10 +771,14 @@ impl Simulation {
         let el = self.elements.iter().find(|e| e.id == id)?;
         let (_, _, stroke) = cylinder_geometry(&el.params)?;
         let m = el.mech?;
-        let x = self.u[m].clamp(0.0, stroke);
+        let (raw, v) = (self.u[m], self.u[m + 1]);
+        let x = raw.clamp(0.0, stroke);
+        // En butée, la tige affichée ne bouge plus : l'écrasement de la
+        // butée n'est pas une vitesse de tige.
+        let into_stop = (raw <= 0.0 && v < 0.0) || (raw >= stroke && v > 0.0);
         Some(RodState {
             position_mm: x * 1.0e3,
-            velocity_mm_s: self.u[m + 1] * 1.0e3,
+            velocity_mm_s: if into_stop { 0.0 } else { v * 1.0e3 },
             extension: if stroke > 0.0 { x / stroke } else { 0.0 },
         })
     }

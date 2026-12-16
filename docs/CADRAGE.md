@@ -560,9 +560,16 @@ Réglé le 16/12/2026 :
    pour un même dessin) ; on prend la conduite hydraulique la plus proche de
    l'étiquette (≤ 15 pas), manomètre n et débitmètre n gardent leur numéro.
    Courbes (16/12/2026) : onglet Mesures. Chaque manomètre, débitmètre,
-   vérin (position et vitesse de tige) et moteur hydraulique est relevé tous
-   les 10 ms de temps simulé, indépendamment de la cadence d'affichage (au-delà
-   de 30 000 échantillons, un sur deux est retiré et la période doublée).
+   vérin (position et vitesse de tige) et moteur hydraulique est relevé
+   toutes les millisecondes de temps simulé, indépendamment de la cadence
+   d'affichage (au-delà de 120 000 échantillons, un sur deux est retiré et la
+   période doublée). D'abord 10 ms : trop grossier pour l'à-coup d'un vérin
+   qui repart après un arrêt au centre (l'huile de la conduite pompe →
+   distributeur, restée à la pression du limiteur, se détend dans le vérin :
+   +50 % de vitesse sur une quinzaine de ms au montage 1, phénomène
+   physique). Butées de fin de course raidies (1e9 N/m au lieu de 1e8 : le
+   vérin Ø 100 du montage 1 y entrait de 0,66 mm sous 66 kN, avec une traîne
+   de vitesse) ; tige en butée, la vitesse lue est nulle.
    Panneau sous le schéma, ouvert en entrant dans l'onglet : une bande par
    unité sur un axe du temps commun, une case par voie, durée affichée (tout,
    30 s, 10 s), curseur de lecture au survol qui donne toutes les valeurs au

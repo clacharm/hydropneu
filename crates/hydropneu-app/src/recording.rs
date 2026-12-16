@@ -5,12 +5,16 @@
 use hydropneu_core::sim::Simulation;
 use hydropneu_core::{Circuit, ComponentId, ComponentKind, PortRef};
 
-/// Période d'échantillonnage au départ (s de temps simulé).
-pub const PERIOD_S: f64 = 0.01;
+/// Période d'échantillonnage au départ (s de temps simulé) : 1 ms, sous le
+/// pas maximal du calcul (2 ms), pour suivre les transitoires (à-coups au
+/// démarrage d'un vérin, arrivée en butée). Le moteur s'arrête exactement à
+/// chaque échantillon : ce sont des états calculés, pas des interpolations.
+pub const PERIOD_S: f64 = 0.001;
 
-/// Au-delà de ce nombre d'échantillons, un sur deux est retiré et la période
-/// doublée : la mémoire reste bornée quelle que soit la durée du TP.
-const MAX_SAMPLES: usize = 30_000;
+/// Au-delà de ce nombre d'échantillons (2 min à 1 ms), un sur deux est
+/// retiré et la période doublée : la mémoire reste bornée quelle que soit la
+/// durée du TP.
+const MAX_SAMPLES: usize = 120_000;
 
 /// Unité d'une voie ; une bande de courbes par unité.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -364,7 +368,7 @@ pub(crate) mod tests {
             engine.advance(&c, dt).unwrap();
             rec.sample(&c, &engine);
         }
-        assert_eq!(rec.times.len(), 101);
+        assert_eq!(rec.times.len(), (1.0 / PERIOD_S).round() as usize + 1);
         let gauge = rec.channels.iter().position(|ch| ch.probe == Probe::Gauge).unwrap();
         // Le manomètre lit la pression de refoulement de la pompe.
         let p = rec.last(gauge).unwrap();
@@ -382,9 +386,10 @@ pub(crate) mod tests {
             .position(|ch| ch.probe == Probe::RodPosition)
             .unwrap();
         assert!(rec.last(pos).unwrap() > 10.0);
-        assert_eq!(rec.index_at(0.504), Some(50));
+        let last = rec.times.len() - 1;
+        assert_eq!(rec.index_at(0.5004), Some(last / 2));
         assert_eq!(rec.index_at(-3.0), Some(0));
-        assert_eq!(rec.index_at(9.0), Some(100));
+        assert_eq!(rec.index_at(9.0), Some(last));
 
         let csv = rec.to_csv();
         let mut lines = csv.lines();
@@ -394,10 +399,11 @@ pub(crate) mod tests {
             head.contains("pression (bar)") && head.contains("position tige (mm)"),
             "{head}"
         );
-        assert_eq!(lines.clone().count(), 101);
+        assert_eq!(lines.clone().count(), rec.times.len());
         let last = lines.last().unwrap();
         assert!(last.starts_with("1,000;"), "{last}");
-        assert_eq!(rec.times[99], 0.99);
+        // Instants exacts : multiples de la période, sans dérive.
+        assert_eq!(rec.times[990], 0.99);
         assert_eq!(last.split(';').count(), rec.channels.len() + 1);
     }
 

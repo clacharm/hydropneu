@@ -19,7 +19,7 @@ const VACUUM_FLOOR_PA: f64 = -0.995e5;
 /// Échelle du volume de vapeur rapporté au volume du nœud.
 const VAPOUR_SCALE: f64 = 0.1;
 /// Raideur des butées de fin de course (N/m).
-const STOP_STIFFNESS: f64 = 1.0e8;
+const STOP_STIFFNESS: f64 = 1.0e9;
 /// Vitesse sous laquelle le frottement sec est lissé (m/s).
 const DRY_SMOOTHING: f64 = 1.0e-3;
 

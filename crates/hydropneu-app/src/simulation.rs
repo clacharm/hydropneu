@@ -237,8 +237,9 @@ mod tests {
         let mut run = Run::new(&c, 10.0);
         run.tick(&c, 2.0).unwrap();
         assert!((run.time() - MAX_FRAME_S).abs() < 1e-9);
-        // Échantillons tous les 10 ms, quelle que soit la durée de l'image.
-        assert_eq!(run.recording.times.len(), 11);
+        // Un échantillon par milliseconde, quelle que soit la durée de l'image.
+        let expected = (MAX_FRAME_S / crate::recording::PERIOD_S).round() as usize + 1;
+        assert_eq!(run.recording.times.len(), expected);
     }
 
     #[test]
