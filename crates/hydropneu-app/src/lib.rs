@@ -1,9 +1,10 @@
 //! Application HYDROPNEU : fenêtre au style SolidCraft (onglets de documents,
 //! ruban, navigateur, zone de schéma), sur bureau et sur le web.
 //!
-//! Pour ELEXIA, le lanceur crée un [`HydroPneuApp`] et appelle
-//! [`HydroPneuApp::show`] à chaque image quand le module est affiché ; l'exécutable
-//! autonome (`src/main.rs`) fait de même par `eframe::App`.
+//! Pour ELEXIA, le lanceur crée le module par [`HydroPneuApp::embedded`],
+//! lui donne son thème par [`HydroPneuApp::set_dark_mode`] et appelle
+//! [`HydroPneuApp::show`] à chaque image quand le module est affiché.
+//! L'exécutable autonome (`src/main.rs`) passe par `eframe::App`.
 
 mod canvas;
 mod curves;
@@ -82,9 +83,10 @@ pub struct HydroPneuApp {
     settings_open: bool,
     /// Panneau des courbes affiché sous le schéma.
     curves_open: bool,
-    /// Installer les polices Plex (exécutable autonome) ; faux dans ELEXIA,
-    /// dont le lanceur garde ses polices.
-    own_fonts: bool,
+    /// Dans un hôte (lanceur ELEXIA) : ses polices et son thème restent les
+    /// siens ; le style SolidCraft n'est appliqué que le temps de dessiner
+    /// le module, et le thème clair / sombre suit celui de l'hôte.
+    embedded: bool,
 }
 
 impl Default for HydroPneuApp {
@@ -109,16 +111,24 @@ impl HydroPneuApp {
             speed: 1.0,
             settings_open: false,
             curves_open: false,
-            own_fonts: true,
+            embedded: false,
         }
     }
 
-    /// Pour un hôte (lanceur ELEXIA) qui garde ses propres polices.
-    pub fn without_fonts() -> Self {
-        Self {
-            own_fonts: false,
+    /// Module dans un hôte (lanceur ELEXIA), qui garde ses polices et son
+    /// style ; `dark` : thème actuel de l'hôte.
+    pub fn embedded(dark: bool) -> Self {
+        let mut app = Self {
+            embedded: true,
             ..Self::new()
-        }
+        };
+        app.set_dark_mode(dark);
+        app
+    }
+
+    /// Thème clair ou sombre imposé par l'hôte.
+    pub fn set_dark_mode(&mut self, dark: bool) {
+        self.theme = if dark { ThemeKind::Dark } else { ThemeKind::Light };
     }
 
     fn palette(&self) -> Palette {
@@ -132,12 +142,19 @@ impl HydroPneuApp {
     /// Dessine tout le module dans le contexte donné.
     pub fn show(&mut self, ctx: &egui::Context) {
         let pal = self.palette();
-        if self.applied_theme.is_none() && self.own_fonts {
-            hydropneu_ui::fonts::install(ctx);
-        }
-        if self.applied_theme != Some(self.theme) {
+        // Dans un hôte, son style est rendu à la fin de l'image : il peut le
+        // changer à chaque image (ELEXIA le fait), on réapplique donc le nôtre.
+        let host_style = self.embedded.then(|| ctx.style());
+        if self.embedded {
             pal.apply(ctx);
-            self.applied_theme = Some(self.theme);
+        } else {
+            if self.applied_theme.is_none() {
+                hydropneu_ui::fonts::install(ctx);
+            }
+            if self.applied_theme != Some(self.theme) {
+                pal.apply(ctx);
+                self.applied_theme = Some(self.theme);
+            }
         }
         let mut actions = Vec::new();
         self.keyboard(ctx, &mut actions);
@@ -260,6 +277,9 @@ impl HydroPneuApp {
 
         for a in actions {
             self.run(a, ctx);
+        }
+        if let Some(style) = host_style {
+            ctx.set_style(style);
         }
     }
 
@@ -758,11 +778,12 @@ impl HydroPneuApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).color(pal.text_dim));
+                // Dans ELEXIA, le thème se change dans le menu du lanceur.
                 let tip = match self.theme {
                     ThemeKind::Dark => "Passer au thème clair",
                     ThemeKind::Light => "Passer au thème sombre",
                 };
-                if bar_button(ui, pal, "🌗", tip, true).clicked() {
+                if !self.embedded && bar_button(ui, pal, "🌗", tip, true).clicked() {
                     actions.push(Action::ToggleTheme);
                 }
             });
@@ -1131,6 +1152,37 @@ mod tests {
         frame_with(&mut app, &ctx, Vec::new());
         assert_eq!(valve_cell(&app, id), Some(2), "impulsion à droite gardée");
         assert_eq!(app.docs[0].held, None);
+    }
+
+    /// Dans un hôte : style SolidCraft le temps du module, style de l'hôte
+    /// rendu ensuite, thème qui suit l'hôte, polices de l'hôte gardées.
+    #[test]
+    fn embedded_module_leaves_the_host_style_alone() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::light());
+        let host = ctx.style();
+        let mut app = HydroPneuApp::embedded(true);
+        assert_eq!(app.theme, ThemeKind::Dark);
+        let mut panel_fill_seen = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.show(ctx);
+            panel_fill_seen = Some(ctx.style().visuals.panel_fill);
+        });
+        assert_eq!(*ctx.style(), *host, "style de l'hôte rendu");
+        assert_eq!(panel_fill_seen, Some(host.visuals.panel_fill));
+        app.set_dark_mode(false);
+        assert_eq!(app.theme, ThemeKind::Light);
+        // L'hôte qui remet son style à chaque image ne fait pas perdre le nôtre :
+        // le style SolidCraft est réappliqué au début de chaque image.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.set_visuals(egui::Visuals::dark());
+            app.show(ctx);
+        });
+        assert!(ctx.fonts(|f| f.definitions().font_data.keys().all(|k| !k.starts_with("plex"))));
     }
 
     #[test]
