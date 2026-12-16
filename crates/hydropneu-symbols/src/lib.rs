@@ -75,6 +75,38 @@ pub enum Prim {
 pub struct Dynamic {
     /// Sortie de tige d'un vérin, de 0 (rentrée) à 1 (sortie).
     pub extension: f32,
+    /// Coulissement du corps d'un distributeur (repère local, en pas de
+    /// grille) : les orifices restent fixes et la case active vient sous les
+    /// conduites. 0 : position de repos dessinée (schéma normalisé).
+    pub valve_shift: f32,
+}
+
+/// Coulissement qui amène la case active d'un distributeur sous ses orifices
+/// (ils sont dessinés sur la case de repos : centre d'un 4/3, case de droite
+/// d'un distributeur à deux positions). 0 pour les autres composants.
+pub fn valve_shift(params: &Params) -> f32 {
+    let cells = cells(params.kind());
+    match (cells.get(1), params.active_cell().and_then(|i| cells.get(i))) {
+        (Some(rest), Some(active)) => rest - active,
+        _ => 0.0,
+    }
+}
+
+fn translate(prim: &mut Prim, dx: f32) {
+    let mv = |v: &mut V| v[0] += dx;
+    match prim {
+        Prim::Segment { a, b, .. } => {
+            mv(a);
+            mv(b);
+        }
+        Prim::Polyline { pts, .. } | Prim::Polygon { pts, .. } => pts.iter_mut().for_each(mv),
+        Prim::Circle { c, .. } => mv(c),
+        Prim::Rect { min, max, .. } => {
+            mv(min);
+            mv(max);
+        }
+        Prim::Text { pos, .. } => mv(pos),
+    }
 }
 
 fn seg(a: V, b: V, line: Line) -> Prim {
@@ -524,6 +556,9 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 fill: Some(Paint::Ink),
             });
         }
+    }
+    if dynamic.valve_shift != 0.0 && !cells(params.kind()).is_empty() {
+        out.iter_mut().for_each(|p| translate(p, dynamic.valve_shift));
     }
     out
 }
@@ -994,6 +1029,35 @@ mod tests {
         assert_eq!(cell_at(Valve22, [-3.0, 0.0]), Some(0));
         assert_eq!(cell_at(Valve22, [3.0, 0.0]), Some(1));
         assert_eq!(cell_at(ComponentKind::Filter, [0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn the_active_cell_slides_under_the_ports() {
+        use ComponentKind as K;
+        for kind in [K::Valve43, K::Valve42, K::Valve32, K::Valve22] {
+            let mut params = kind.default_params();
+            let n = cells(kind).len();
+            for cell in 0..n {
+                assert!(params.set_cell(cell) || params.active_cell() == Some(cell));
+                let shift = valve_shift(&params);
+                // La case active, décalée, couvre maintenant les orifices.
+                let x0 = cells(kind)[cell] + shift;
+                for port in kind.ports() {
+                    let [x, _] = port_offset(kind, port.id).unwrap();
+                    assert!(x > x0 && x < x0 + 6.0, "{kind:?} case {cell} : orifice {}", port.id);
+                }
+                let moved = symbol(
+                    &params,
+                    Dynamic {
+                        valve_shift: shift,
+                        ..Dynamic::default()
+                    },
+                );
+                let rest = symbol(&params, Dynamic::default());
+                assert_eq!(moved.len(), rest.len());
+            }
+        }
+        assert_eq!(valve_shift(&K::FixedPump.default_params()), 0.0);
     }
 
     #[test]

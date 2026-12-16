@@ -71,6 +71,8 @@ pub struct Document {
     pub drag: Drag,
     /// Message pour la barre d'état (résultat d'un tracé de conduite…).
     pub message: Option<String>,
+    /// Coulissement affiché de chaque distributeur (animé, repère local).
+    pub valve_shifts: std::collections::HashMap<ComponentId, f32>,
     /// Simulation en cours (arrêtée : rien).
     pub run: Option<crate::simulation::Run>,
     undo: Vec<Circuit>,
@@ -91,6 +93,7 @@ impl Document {
             path: None,
             drag: Drag::None,
             message: None,
+            valve_shifts: std::collections::HashMap::new(),
             run: None,
             undo: Vec::new(),
             redo: Vec::new(),

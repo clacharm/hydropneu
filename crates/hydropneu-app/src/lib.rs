@@ -199,6 +199,9 @@ impl HydroPneuApp {
                     if let Some(a) = simulation_overlay(ui, &pal, sim) {
                         actions.push(a);
                     }
+                    if sim.started {
+                        pressure_legend(ui, &pal, simulation::color_scale_bar(&doc.circuit));
+                    }
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.label(RichText::new("Aucun montage ouvert : Fichier → Nouveau montage").color(pal.text_dim));
@@ -741,6 +744,39 @@ fn workspace_card(ui: &mut Ui, pal: &Palette) {
                 },
             );
         });
+    });
+}
+
+/// Légende des couleurs de pression, en bas à gauche du schéma.
+fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
+    let canvas = ui.min_rect();
+    let size = vec2(300.0, 128.0);
+    let rect = egui::Rect::from_min_size(canvas.left_bottom() + vec2(14.0, -size.y - 14.0), size);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        Frame::new()
+            .fill(pal.panel.gamma_multiply(0.94))
+            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                egui::Grid::new("hp_legende_pression")
+                    .num_columns(2)
+                    .spacing([10.0, 2.0])
+                    .show(ui, |ui| {
+                        for class in simulation::PressureClass::ALL {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(22.0, 12.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [r.left_center(), r.right_center()],
+                                    egui::Stroke::new(4.0_f32, class.color()),
+                                );
+                                ui.label(RichText::new(class.label()).size(12.0));
+                            });
+                            ui.label(RichText::new(class.range(scale)).size(12.0).color(pal.text_dim));
+                            ui.end_row();
+                        }
+                    });
+            });
     });
 }
 

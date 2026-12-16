@@ -45,6 +45,38 @@ fn screen_bounds(c: &Component, tf: &Transform) -> Rect {
     Rect::from_two_pos(tf.to_screen([x0, y0]), tf.to_screen([x1, y1]))
 }
 
+/// Comme [`screen_bounds`], étendu au corps coulissé d'un distributeur.
+fn shown_bounds(doc: &Document, c: &Component, tf: &Transform) -> Rect {
+    let rest = screen_bounds(c, tf);
+    let shift = doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0);
+    if shift == 0.0 {
+        return rest;
+    }
+    let [x0, y0, x1, y1] = sym::bounds(c.kind());
+    let corners = [[x0 + shift, y0], [x1 + shift, y1]];
+    corners.iter().fold(rest, |r, v| {
+        r.union(Rect::from_center_size(tf.to_screen(sym::to_world(c, *v)), Vec2::ZERO))
+    })
+}
+
+/// Durée du coulissement d'un distributeur (s).
+const SLIDE_S: f32 = 0.25;
+
+/// Met à jour le coulissement animé des distributeurs : en simulation, la
+/// case active vient sous les orifices ; à l'arrêt, retour au repos.
+fn animate_valves(ctx: &egui::Context, doc: &mut Document) {
+    let running = doc.run.is_some();
+    doc.valve_shifts.clear();
+    for c in &doc.circuit.components {
+        let target = if running { sym::valve_shift(&c.params) } else { 0.0 };
+        let id = egui::Id::new(("hp_tiroir", c.id.0));
+        let now = ctx.animate_value_with_time(id, target, SLIDE_S);
+        if now != 0.0 {
+            doc.valve_shifts.insert(c.id, now);
+        }
+    }
+}
+
 /// Composant sous un point de l'écran (le dernier dessiné l'emporte).
 fn hit(doc: &Document, tf: &Transform, p: Pos2) -> Option<ComponentId> {
     let margin = (0.4 * tf.scale).max(3.0);
@@ -52,7 +84,7 @@ fn hit(doc: &Document, tf: &Transform, p: Pos2) -> Option<ComponentId> {
         .components
         .iter()
         .rev()
-        .find(|c| screen_bounds(c, tf).expand(margin).contains(p))
+        .find(|c| shown_bounds(doc, c, tf).expand(margin).contains(p))
         .map(|c| c.id)
 }
 
@@ -181,25 +213,6 @@ fn paint_grid(painter: &Painter, rect: Rect, tf: &Transform, pal: &Palette) {
             Stroke::new(1.0_f32, color),
         );
     }
-}
-
-/// Couleur d'une conduite à la pression `bar` (échelle `scale`) pendant la
-/// simulation : gris au repos, vers le rouge sous pression, bleu en dépression.
-pub fn pressure_color(bar: f64, scale: f64, pal: &Palette) -> Color32 {
-    const HIGH: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
-    const LOW: Color32 = Color32::from_rgb(0x3e, 0x8e, 0xde);
-    let rest = pal.pipe;
-    if bar < -0.05 {
-        lerp(rest, LOW, (-bar as f32).clamp(0.3, 1.0))
-    } else {
-        // Racine : les faibles pressions (retour, gavage) restent visibles.
-        lerp(rest, HIGH, ((bar / scale).clamp(0.0, 1.0) as f32).sqrt())
-    }
-}
-
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 /// Orifice libre sous un point de l'écran, et sa position (repère du schéma).
@@ -420,11 +433,11 @@ fn paint_connection(
         let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
         let (color, width) = match &doc.run {
             Some(run) => (
-                pressure_color(
+                crate::simulation::PressureClass::of(
                     run.pressure(&doc.circuit, &conn.a),
                     crate::simulation::color_scale_bar(&doc.circuit),
-                    pal,
-                ),
+                )
+                .color(),
                 1.6,
             ),
             None => (pal.pipe, 1.0),
@@ -447,9 +460,10 @@ fn paint_component(
     pal: &Palette,
     state: (bool, bool),
     dynamic: Dynamic,
+    bounds: Rect,
 ) {
     let (selected, hovered) = state;
-    let frame = screen_bounds(c, tf).expand((0.6 * tf.scale).max(4.0));
+    let frame = bounds.expand((0.6 * tf.scale).max(4.0));
     if selected {
         painter.rect(
             frame,
@@ -541,6 +555,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         }
     }
 
+    animate_valves(ui.ctx(), doc);
     let tf = Transform::of(rect, &doc.view);
     doc.hovered = resp.hover_pos().and_then(|p| hit(doc, &tf, p));
 
@@ -649,8 +664,10 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         };
         if let (Some(id), Some(p)) = (doc.selection, pointer) {
             let w = tf.to_world(p);
+            let shift = doc.valve_shifts.get(&id).copied().unwrap_or(0.0);
             if let Some(c) = doc.circuit.component_mut(id) {
-                let local = sym::to_local(c, w);
+                let [x, y] = sym::to_local(c, w);
+                let local = [x - shift, y];
                 if let Some(cell) = sym::cell_at(c.kind(), local) {
                     if c.params.set_cell(cell) {
                         doc.dirty = true;
@@ -683,8 +700,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                 .as_ref()
                 .and_then(|r| r.engine.rod(c.id))
                 .map_or(0.0, |rod| rod.extension as f32),
+            valve_shift: doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0),
         };
-        paint_component(&painter, c, &tf, pal, state, dynamic);
+        paint_component(&painter, c, &tf, pal, state, dynamic, shown_bounds(doc, c, &tf));
     }
     paint_free_ports(&painter, doc, &tf, pal, hover_port.as_ref().map(|(p, _)| p));
     if let Drag::Wire { from, to } = &doc.drag {

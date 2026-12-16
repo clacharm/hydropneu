@@ -84,6 +84,89 @@ impl Run {
     }
 }
 
+/// Classe de pression d'une conduite, colorée selon le code usuel des
+/// schémas animés (rouge : pression de service, orange : intermédiaire,
+/// bleu : retour, violet : surpression, vert : aspiration / dépression).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressureClass {
+    Over,
+    High,
+    Intermediate,
+    Ambient,
+    Depression,
+}
+
+/// Sous ce seuil (bar), la conduite est au retour, à la pression ambiante.
+const AMBIENT_MAX_BAR: f64 = 1.0;
+/// Fraction du tarage à partir de laquelle la pression est « haute ».
+const HIGH_FRACTION: f64 = 0.85;
+/// Au-delà du tarage (marge de la surpression d'ouverture), surpression.
+const OVER_FRACTION: f64 = 1.1;
+/// Sous ce seuil (bar), dépression (cavitation).
+const DEPRESSION_BAR: f64 = -0.3;
+
+impl PressureClass {
+    /// Ordre de la légende, de la plus haute à la plus basse.
+    pub const ALL: [PressureClass; 5] = [
+        PressureClass::Over,
+        PressureClass::High,
+        PressureClass::Intermediate,
+        PressureClass::Ambient,
+        PressureClass::Depression,
+    ];
+
+    /// Classe d'une pression `bar` pour un circuit taré à `scale` bar.
+    pub fn of(bar: f64, scale: f64) -> Self {
+        if bar < DEPRESSION_BAR {
+            PressureClass::Depression
+        } else if bar < AMBIENT_MAX_BAR {
+            PressureClass::Ambient
+        } else if bar > scale * OVER_FRACTION {
+            PressureClass::Over
+        } else if bar >= scale * HIGH_FRACTION {
+            PressureClass::High
+        } else {
+            PressureClass::Intermediate
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PressureClass::Over => "Surpression",
+            PressureClass::High => "Haute pression",
+            PressureClass::Intermediate => "Pression intermédiaire",
+            PressureClass::Ambient => "Pression ambiante (retour)",
+            PressureClass::Depression => "Dépression",
+        }
+    }
+
+    /// Plage de la classe, en bar, pour la légende.
+    pub fn range(self, scale: f64) -> String {
+        let b = |v: f64| {
+            let v = (v * 10.0).round() / 10.0;
+            fr(v, if v.fract() == 0.0 { 0 } else { 1 })
+        };
+        match self {
+            PressureClass::Over => format!("> {} bar", b(scale * OVER_FRACTION)),
+            PressureClass::High => format!("{} à {} bar", b(scale * HIGH_FRACTION), b(scale * OVER_FRACTION)),
+            PressureClass::Intermediate => format!("{} à {} bar", b(AMBIENT_MAX_BAR), b(scale * HIGH_FRACTION)),
+            PressureClass::Ambient => format!("{} à {} bar", b(DEPRESSION_BAR), b(AMBIENT_MAX_BAR)),
+            PressureClass::Depression => format!("< {} bar", b(DEPRESSION_BAR)),
+        }
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        use egui::Color32;
+        match self {
+            PressureClass::Over => Color32::from_rgb(0xa8, 0x5c, 0xf0),
+            PressureClass::High => Color32::from_rgb(0xe5, 0x48, 0x4d),
+            PressureClass::Intermediate => Color32::from_rgb(0xf0, 0x9a, 0x2a),
+            PressureClass::Ambient => Color32::from_rgb(0x3e, 0x8e, 0xde),
+            PressureClass::Depression => Color32::from_rgb(0x30, 0xa4, 0x6c),
+        }
+    }
+}
+
 /// Pression de référence pour colorer les conduites : le plus haut tarage
 /// des limiteurs du montage, 100 bar à défaut.
 pub fn color_scale_bar(circuit: &Circuit) -> f64 {
@@ -137,6 +220,14 @@ mod tests {
     fn scale_follows_the_relief_valve() {
         assert_eq!(color_scale_bar(&montage1()), 100.0);
         assert_eq!(format_time(1.5), "t = 1,50 s");
+        use PressureClass as P;
+        let classes: Vec<_> = [-0.8, 0.2, 40.0, 100.5, 178.0]
+            .iter()
+            .map(|b| P::of(*b, 100.0))
+            .collect();
+        assert_eq!(classes, [P::Depression, P::Ambient, P::Intermediate, P::High, P::Over]);
+        assert_eq!(P::High.range(100.0), "85 à 110 bar");
+        assert_eq!(P::Ambient.range(100.0), "-0,3 à 1 bar");
         let labels: Vec<String> = SPEEDS.iter().map(|s| speed_label(*s)).collect();
         assert_eq!(labels, ["× 0,1", "× 0,25", "× 1", "× 2", "× 5", "× 10"]);
     }
