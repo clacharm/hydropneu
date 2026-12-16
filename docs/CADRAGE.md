@@ -544,6 +544,12 @@ Réglé le 16/12/2026 :
    pose automatique d'un T), sélection et suppression d'une conduite (le T
    devenu inutile est retiré et les deux conduites refondues), orifices libres
    signalés, mesures sur la conduite sélectionnée. Montage 1 jouable.
-5. Limiteur et régulateur de débit (montage 2), vérins en parallèle et
-   séquencement (montage 3).
+5. **Fait (16/12/2026)** — Montages fournis vérifiés contre le calcul à la main
+   (`crates/hydropneu-format/tests/tp_montages.rs`, ignoré sans `Source/`) :
+   vérins en parallèle (débit partagé), déséquilibrés (le moins chargé
+   d'abord), séquencement strict (clapet à 40 bar), limiteur en admission
+   (vitesse qui baisse avec la charge), charge motrice à l'échappement
+   (effet multiplicateur : ≈ 178 bar côté tige pour 100 bar au fond),
+   régulateur (vitesse indépendante de 0 à 6000 kg). Outil
+   `cargo run -p hydropneu-format --example simulate -- montage.h+p 30`.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

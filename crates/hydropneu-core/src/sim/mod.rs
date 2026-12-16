@@ -560,7 +560,8 @@ impl Simulation {
                 // La balance plafonne le débit à celui de l'orifice sous REGULATOR_DP.
                 let q_set = laws.orifice(area, laws.regulator_dp);
                 let x = laws.orifice(area, dp) / q_set;
-                let regulated = q_set * x / (1.0 + x.powi(4)).powf(0.25);
+                // Saturation lissée : débit de l'orifice sous la consigne, plafonné à q_set.
+                let regulated = q_set * x / (1.0 + x.powi(8)).powf(0.125);
                 let check = laws.check_area * laws::opening(-dp, 0.3e5, laws.check_band);
                 through("in", "out", regulated + laws.orifice(check, dp), flows);
                 0.0

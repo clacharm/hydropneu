@@ -38,6 +38,13 @@ Convertir un montage Hydro+Pneu en image, sans l'interface :
 cargo run -j 4 -p hydropneu-format --example hplus2svg -- montage.h+p schema.svg
 ```
 
+Simuler un montage sans l'interface (positions et vitesses des tiges,
+pression maximale ; distributeurs sur la case de gauche) :
+
+```sh
+cargo run -j 4 --release -p hydropneu-format --example simulate -- montage.h+p 30
+```
+
 ## Organisation
 
 | Crate | Rôle |
