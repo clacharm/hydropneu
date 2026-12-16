@@ -1,7 +1,7 @@
 //! Navigateur (arbre du document) et panneau de propriétés.
 
 use egui::{CollapsingHeader, RichText, Ui};
-use hydropneu_core::{calc, Circuit, ComponentId, ComponentKind, Params, PortRef, ValvePosition};
+use hydropneu_core::{calc, Circuit, Command, ComponentId, ComponentKind, Params, PortRef, ValveCenter, ValvePosition};
 use hydropneu_ui::widgets::{card, card_header};
 use hydropneu_ui::Palette;
 
@@ -24,7 +24,7 @@ pub fn show_tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("hp_arbre")
-            .max_height(ui.available_height() * 0.55)
+            .max_height(ui.available_height() * 0.4)
             .auto_shrink([false, true])
             .show(ui, |ui| tree(ui, pal, doc));
     });
@@ -101,7 +101,9 @@ fn driving_speed(circuit: &Circuit, pump: ComponentId) -> f64 {
                 return None;
             };
             match circuit.component(other.component)?.params {
-                Params::ElectricMotor { rated_speed_rpm, .. } => Some(rated_speed_rpm),
+                Params::ElectricMotor { rated_speed_rpm, .. } | Params::ThermalEngine { rated_speed_rpm, .. } => {
+                    Some(rated_speed_rpm)
+                }
                 _ => None,
             }
         })
@@ -127,6 +129,7 @@ fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             piston_diameter_mm,
             rod_diameter_mm,
             load_mass_kg,
+            driving_load,
             ..
         } => {
             let s = calc::disc_area_cm2(piston_diameter_mm);
@@ -136,7 +139,9 @@ fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
                 fr(s, 1),
                 fr(a, 1)
             )];
-            if load_mass_kg > 0.0 {
+            if driving_load {
+                lines.push("Charge motrice : elle entraîne la tige".to_owned());
+            } else if load_mass_kg > 0.0 {
                 lines.push(format!(
                     "Pression pour soulever la masse : {} bar",
                     fr(calc::pressure_to_lift_bar(load_mass_kg, s), 1)
@@ -154,31 +159,44 @@ pub fn show_properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option
         ui.set_min_width(ui.available_width());
         card_header(ui, pal, "Propriétés");
         ui.separator();
-        let Some(id) = doc.selection else {
-            ui.label(dim(pal, "Cliquer un composant pour voir et régler ses paramètres."));
-            return;
-        };
-        let lines = derived(&doc.circuit, id);
-        let Some(comp) = doc.circuit.component(id) else { return };
-        let (tag, kind) = (comp.tag.clone(), comp.kind());
-        ui.label(RichText::new(format!("{tag}  ·  {}", kind.label())).strong());
-        ui.add_space(4.0);
+        // Le panneau prend toute la hauteur restante et défile au besoin.
+        egui::ScrollArea::vertical()
+            .id_salt("hp_proprietes_defil")
+            .auto_shrink([false, false])
+            .show(ui, |ui| action = properties(ui, pal, doc));
+    });
+    action
+}
 
-        let before = doc.circuit.clone();
-        let mut changed = false;
-        let mut started = false;
-        if let Some(comp) = doc.circuit.component_mut(id) {
-            if let Params::Valve43ClosedCenter { position } = &mut comp.params {
-                ui.label("Position (ou clic sur une case du symbole) :");
-                for p in [ValvePosition::Left, ValvePosition::Center, ValvePosition::Right] {
-                    changed |= ui.radio_value(position, p, p.label()).changed();
-                }
-            }
+fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> {
+    let Some(id) = doc.selection else {
+        ui.label(dim(pal, "Cliquer un composant pour voir et régler ses paramètres."));
+        return None;
+    };
+    let lines = derived(&doc.circuit, id);
+    let comp = doc.circuit.component(id)?;
+    let (tag, kind) = (comp.tag.clone(), comp.kind());
+    ui.label(RichText::new(format!("{tag}  ·  {}", kind.label())).strong());
+    ui.add_space(4.0);
+    measures(ui, pal, doc, id);
+
+    let before = doc.circuit.clone();
+    // `edited` : réglage discret (point d'annulation tout de suite) ;
+    // `changed` : manœuvre d'un distributeur ou valeur en cours de saisie
+    // (point d'annulation au début de la saisie, `started`).
+    let mut edited = false;
+    let mut changed = false;
+    let mut started = false;
+    if let Some(comp) = doc.circuit.component_mut(id) {
+        valve_ui(ui, pal, &mut comp.params, &mut edited, &mut changed);
+        let fields = comp.params.fields_mut();
+        if !fields.is_empty() {
+            section(ui, pal, "Paramètres");
             egui::Grid::new("hp_proprietes")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    for f in comp.params.fields_mut() {
+                    for f in fields {
                         ui.label(f.label);
                         let r = ui.add(
                             egui::DragValue::new(f.value)
@@ -192,29 +210,173 @@ pub fn show_properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option
                     }
                 });
         }
-        if started {
-            doc.checkpoint_from(before);
+        if let Params::DoubleActingCylinder {
+            driving_load,
+            cushioned,
+            ..
+        } = &mut comp.params
+        {
+            edited |= ui
+                .checkbox(driving_load, "Charge motrice")
+                .on_hover_text("La charge entraîne la tige au lieu de s'opposer à son mouvement")
+                .changed();
+            edited |= ui.checkbox(cushioned, "Amortisseurs de fin de course").changed();
         }
-        if changed {
-            doc.dirty = true;
+    }
+    if started || edited {
+        doc.checkpoint_from(before);
+    }
+    if edited || changed {
+        doc.dirty = true;
+    }
+    if !lines.is_empty() {
+        ui.add_space(4.0);
+        for l in lines {
+            ui.label(RichText::new(l).color(pal.accent));
         }
-        if !lines.is_empty() {
-            ui.add_space(4.0);
-            for l in lines {
-                ui.label(RichText::new(l).color(pal.accent));
-            }
+    }
+    ui.add_space(8.0);
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if kind != ComponentKind::Tee && ui.button("⟳  Rotation").clicked() {
+            action = Some(Action::Rotate);
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if kind != ComponentKind::Tee && ui.button("⟳  Rotation").clicked() {
-                action = Some(Action::Rotate);
-            }
-            if ui.button("🗑  Supprimer").clicked() {
-                action = Some(Action::Delete);
-            }
-        });
+        if kind != ComponentKind::Tee && ui.button("⇄  Retourner").clicked() {
+            action = Some(Action::Mirror);
+        }
+        if ui.button("🗑  Supprimer").clicked() {
+            action = Some(Action::Delete);
+        }
     });
     action
+}
+
+/// Grandeurs calculées par la simulation pour le composant sélectionné.
+fn measures(ui: &mut Ui, pal: &Palette, doc: &Document, id: ComponentId) {
+    let (Some(run), Some(comp)) = (&doc.run, doc.circuit.component(id)) else {
+        return;
+    };
+    let rows = measure_rows(&doc.circuit, &run.engine, comp);
+    if rows.is_empty() {
+        return;
+    }
+    section(ui, pal, "Mesures");
+    egui::Grid::new("hp_mesures")
+        .num_columns(2)
+        .spacing([12.0, 3.0])
+        .show(ui, |ui| {
+            for (name, value) in rows {
+                ui.label(dim(pal, name));
+                ui.label(RichText::new(value).monospace().color(pal.accent));
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+}
+
+/// Lignes (grandeur, valeur) des mesures d'un composant.
+fn measure_rows(
+    circuit: &Circuit,
+    engine: &hydropneu_core::sim::Simulation,
+    comp: &hydropneu_core::Component,
+) -> Vec<(String, String)> {
+    use crate::simulation::fr;
+    let mut rows = Vec::new();
+    if let Some(rod) = engine.rod(comp.id) {
+        rows.push(("Position tige".to_owned(), format!("{} mm", fr(rod.position_mm, 1))));
+        rows.push((
+            "Vitesse tige".to_owned(),
+            format!("{} cm/s", fr(rod.velocity_mm_s / 10.0, 3)),
+        ));
+    }
+    if let Some(rpm) = engine.motor_speed_rpm(comp.id) {
+        rows.push(("Vitesse".to_owned(), format!("{} tr/min", fr(rpm, 0))));
+    }
+    if comp.kind() == ComponentKind::Tee {
+        return rows;
+    }
+    for p in comp.kind().ports() {
+        let port = PortRef::new(comp.id, p.id);
+        if let Some(bar) = engine.pressure_bar(circuit, &port) {
+            rows.push((format!("Pression {}", p.label), format!("{} bar", fr(bar, 2))));
+        }
+        if let Some(q) = engine.flow_lpm(circuit, &port) {
+            rows.push((format!("Débit entrant {}", p.label), format!("{} L/min", fr(q, 2))));
+        }
+    }
+    rows
+}
+
+fn section(ui: &mut Ui, pal: &Palette, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).size(12.5).strong().color(pal.text_dim));
+}
+
+/// Réglages d'un distributeur : position, état de repos, centre, commandes.
+fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, moved: &mut bool) {
+    match params {
+        Params::Valve43 { center, position, .. } => {
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            for p in ValvePosition::ALL {
+                *moved |= ui.radio_value(position, p, p.label()).changed();
+            }
+            section(ui, pal, "Case centrale");
+            egui::ComboBox::from_id_salt("hp_centre")
+                .width(ui.available_width().min(260.0))
+                .selected_text(center.label())
+                .show_ui(ui, |ui| {
+                    for c in ValveCenter::ALL {
+                        *edited |= ui.selectable_value(center, c, c.label()).changed();
+                    }
+                });
+        }
+        Params::Valve22 {
+            normally_open,
+            actuated,
+            ..
+        }
+        | Params::Valve32 {
+            normally_open,
+            actuated,
+            ..
+        } => {
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            *moved |= ui.radio_value(actuated, false, "repos (case de droite)").changed();
+            *moved |= ui.radio_value(actuated, true, "actionné (case de gauche)").changed();
+            section(ui, pal, "Au repos");
+            *edited |= ui.radio_value(normally_open, false, "normalement fermé").changed();
+            *edited |= ui.radio_value(normally_open, true, "normalement ouvert").changed();
+        }
+        Params::Valve42 { actuated, .. } => {
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            *moved |= ui.radio_value(actuated, false, "repos (P→B, A→T)").changed();
+            *moved |= ui.radio_value(actuated, true, "actionné (P→A, B→T)").changed();
+        }
+        _ => return,
+    }
+    let Some(controls) = params.controls_mut() else { return };
+    section(ui, pal, "Commandes");
+    egui::Grid::new("hp_commandes")
+        .num_columns(3)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            for (label, side) in [("Gauche", &mut controls.left), ("Droite", &mut controls.right)] {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(("hp_commande", label))
+                    .width(150.0)
+                    .selected_text(side.command.label())
+                    .show_ui(ui, |ui| {
+                        for c in Command::ALL {
+                            *edited |= ui.selectable_value(&mut side.command, c, c.label()).changed();
+                        }
+                    });
+                *edited |= ui
+                    .checkbox(&mut side.spring, "ressort")
+                    .on_hover_text("Rappel par ressort vers la case de ce côté")
+                    .changed();
+                ui.end_row();
+            }
+        });
 }
 
 #[cfg(test)]

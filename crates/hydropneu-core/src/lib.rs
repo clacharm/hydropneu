@@ -11,9 +11,12 @@ pub mod calc;
 pub mod catalog;
 pub mod circuit;
 pub mod examples;
+pub mod sim;
 pub mod units;
 
-pub use catalog::{ComponentKind, Family, Field, Params, PortDomain, PortSpec, ValvePosition};
+pub use catalog::{
+    Command, ComponentKind, Controls, Family, Field, Params, PortDomain, PortSpec, Side, ValveCenter, ValvePosition,
+};
 pub use circuit::{
     Circuit, CircuitError, Component, ComponentId, Connection, CouplingLink, GridPos, Issue, PortRef, Rotation,
 };

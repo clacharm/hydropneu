@@ -119,14 +119,15 @@ pub fn ribbon_button(
     enabled: bool,
     paint_icon: impl FnOnce(&Painter, Rect),
 ) -> Response {
-    let size = vec2(78.0, 70.0);
+    let size = vec2(80.0, 70.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         let p = ui.painter().with_clip_rect(rect);
         if enabled && resp.hovered() {
             p.rect_filled(rect, CornerRadius::same(7), pal.hover);
         }
-        let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(30.0, 30.0));
+        // Large : les symboles en longueur (distributeurs) restent lisibles.
+        let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(64.0, 30.0));
         paint_icon(&p, icon);
         let color = if enabled { pal.text } else { pal.text_dim };
         for (i, line) in label.lines().enumerate() {

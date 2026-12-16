@@ -62,6 +62,9 @@ pub struct Component {
     pub pos: GridPos,
     #[serde(default)]
     pub rotation: Rotation,
+    /// Symbole retourné gauche-droite, avant la rotation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
     pub params: Params,
 }
 
@@ -174,6 +177,7 @@ impl Circuit {
             tag,
             pos,
             rotation: Rotation::R0,
+            mirrored: false,
             params,
         });
         id

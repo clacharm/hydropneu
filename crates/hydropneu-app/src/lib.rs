@@ -7,8 +7,10 @@
 
 mod canvas;
 mod document;
+mod files;
 mod navigator;
 mod ribbon;
+mod simulation;
 
 use egui::{vec2, Align, Frame, Key, Layout, Margin, RichText, Sense, Ui};
 use hydropneu_core::{examples, Circuit, ComponentKind, Issue};
@@ -23,6 +25,7 @@ use crate::ribbon::RibbonTab;
 pub enum Action {
     Insert(ComponentKind),
     Rotate,
+    Mirror,
     Delete,
     Undo,
     Redo,
@@ -33,7 +36,24 @@ pub enum Action {
     Check,
     NewDocument,
     OpenExample,
+    Open,
+    Save,
+    SaveAs,
+    ExportSvg,
     CopyHpn,
+    /// Démarrer ou reprendre la simulation.
+    SimStart,
+    SimPause,
+    SimStep,
+    SimStop,
+    /// Facteur de vitesse, indice dans `simulation::SPEEDS`.
+    SimSpeed(usize),
+}
+
+/// Compte rendu d'un import Hydro+Pneu, affiché jusqu'à fermeture.
+struct Report {
+    title: String,
+    notes: Vec<String>,
 }
 
 pub struct HydroPneuApp {
@@ -45,6 +65,10 @@ pub struct HydroPneuApp {
     query: String,
     status: String,
     untitled: u32,
+    inbox: files::Inbox,
+    report: Option<Report>,
+    /// Facteur de vitesse des simulations.
+    speed: f64,
     /// Installer les polices Plex (exécutable autonome) ; faux dans ELEXIA,
     /// dont le lanceur garde ses polices.
     own_fonts: bool,
@@ -67,6 +91,9 @@ impl HydroPneuApp {
             query: String::new(),
             status: "Montage 1 ouvert : cliquer une case du distributeur pour le manœuvrer.".to_owned(),
             untitled: 0,
+            inbox: files::Inbox::default(),
+            report: None,
+            speed: 1.0,
             own_fonts: true,
         }
     }
@@ -99,6 +126,9 @@ impl HydroPneuApp {
         }
         let mut actions = Vec::new();
         self.keyboard(ctx, &mut actions);
+        self.receive_files(ctx);
+        self.tick(ctx);
+        let sim = self.sim_status();
 
         egui::TopBottomPanel::top("hp_barre")
             .exact_height(44.0)
@@ -116,7 +146,7 @@ impl HydroPneuApp {
                 ui.horizontal(|ui| {
                     workspace_card(ui, &pal);
                     let selection = self.docs.get(self.active).is_some_and(|d| d.selection.is_some());
-                    if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection) {
+                    if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection, sim) {
                         actions.push(a);
                     }
                 });
@@ -157,7 +187,9 @@ impl HydroPneuApp {
             .show(ctx, |ui| {
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     canvas::show(ui, &pal, doc);
-                    simulation_overlay(ui, &pal);
+                    if let Some(a) = simulation_overlay(ui, &pal, sim) {
+                        actions.push(a);
+                    }
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.label(RichText::new("Aucun montage ouvert : Fichier → Nouveau montage").color(pal.text_dim));
@@ -165,8 +197,214 @@ impl HydroPneuApp {
                 }
             });
 
+        self.report_window(ctx, &pal);
+
         for a in actions {
             self.run(a, ctx);
+        }
+    }
+
+    /// Fichiers déposés sur la fenêtre, ou arrivés du sélecteur du navigateur.
+    fn receive_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<egui::DroppedFile> = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            if let Some(bytes) = &f.bytes {
+                if files::is_montage(&f.name) {
+                    self.open_picked(files::Picked {
+                        name: f.name.clone(),
+                        bytes: bytes.to_vec(),
+                        path: None,
+                    });
+                }
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = &f.path {
+                match files::read_path(path) {
+                    Ok(p) => self.open_picked(p),
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        for item in self.inbox.take() {
+            match item {
+                Ok(p) => self.open_picked(p),
+                Err(e) => self.status = e,
+            }
+        }
+    }
+
+    fn open_picked(&mut self, picked: files::Picked) {
+        match files::load(&picked.name, &picked.bytes) {
+            Ok(loaded) => {
+                let mut doc = Document::new(loaded.circuit);
+                // Un montage Hydro+Pneu s'enregistrera en .hpn, ailleurs.
+                doc.path = picked.path.filter(|_| !loaded.imported);
+                let name = doc.circuit.name.clone();
+                self.docs.push(doc);
+                self.active = self.docs.len() - 1;
+                self.status = if loaded.imported {
+                    format!(
+                        "{} importé de Hydro+Pneu : l'enregistrer au format .hpn (Ctrl S).",
+                        picked.name
+                    )
+                } else {
+                    format!("{name} ouvert.")
+                };
+                self.report = (!loaded.notes.is_empty()).then_some(Report {
+                    title: picked.name,
+                    notes: loaded.notes,
+                });
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn report_window(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(report) = &self.report else { return };
+        let mut open = true;
+        egui::Window::new("Compte rendu d'import")
+            .id(egui::Id::new("hp_compte_rendu"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -44.0))
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&report.title).strong());
+                ui.add_space(4.0);
+                for n in &report.notes {
+                    ui.label(RichText::new(format!("•  {n}")).color(pal.text_dim));
+                }
+            });
+        if !open {
+            self.report = None;
+        }
+    }
+
+    fn save(&mut self, as_new: bool) {
+        let Some(doc) = self.docs.get_mut(self.active) else {
+            return;
+        };
+        let text = match hydropneu_format::to_string(&doc.circuit) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status = e.to_string();
+                return;
+            }
+        };
+        let known = if as_new { None } else { doc.path.as_deref() };
+        let file_name = format!("{}.{}", doc.circuit.name, hydropneu_format::EXTENSION);
+        match files::save(
+            known,
+            &file_name,
+            ("HYDROPNEU (.hpn)", hydropneu_format::EXTENSION),
+            text.as_bytes(),
+        ) {
+            Ok(Some(path)) => {
+                if let Some(stem) = path.file_stem() {
+                    doc.circuit.name = stem.to_string_lossy().into_owned();
+                }
+                self.status = format!("Enregistré : {}", path.display());
+                // Dans le navigateur, chaque enregistrement est un nouveau téléchargement.
+                doc.path = cfg!(not(target_arch = "wasm32")).then_some(path);
+                doc.dirty = false;
+            }
+            Ok(None) => {}
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn export_svg(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let svg = hydropneu_symbols::svg::circuit_svg(&doc.circuit);
+        let file_name = format!("{}.svg", doc.circuit.name);
+        match files::save(None, &file_name, ("Image SVG", "svg"), svg.as_bytes()) {
+            Ok(Some(path)) => self.status = format!("Schéma exporté : {}", path.display()),
+            Ok(None) => {}
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn sim_status(&self) -> simulation::Status {
+        self.docs.get(self.active).and_then(|d| d.run.as_ref()).map_or(
+            simulation::Status {
+                speed: self.speed,
+                ..simulation::Status::STOPPED
+            },
+            |r| r.status(),
+        )
+    }
+
+    /// Fait avancer la simulation du document actif d'une image.
+    fn tick(&mut self, ctx: &egui::Context) {
+        let frame_s = f64::from(ctx.input(|i| i.stable_dt));
+        let Some(doc) = self.docs.get_mut(self.active) else {
+            return;
+        };
+        let Some(run) = doc.run.as_mut() else { return };
+        if !run.running {
+            return;
+        }
+        if let Err(e) = run.tick(&doc.circuit, frame_s) {
+            doc.run = None;
+            self.status = format!("Simulation arrêtée : {e}");
+            return;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Commandes de simulation (document actif).
+    fn run_simulation(&mut self, action: Action) {
+        let speed = self.speed;
+        let Some(doc) = self.docs.get_mut(self.active) else {
+            return;
+        };
+        match action {
+            Action::SimStart => match doc.run.as_mut() {
+                Some(run) => run.running = true,
+                None => {
+                    let issues = doc.circuit.issues();
+                    if !issues.is_empty() {
+                        let list: Vec<String> = issues.iter().take(3).map(Issue::to_string).collect();
+                        self.status = format!("Simulation impossible, schéma incomplet : {}", list.join(" · "));
+                        return;
+                    }
+                    doc.run = Some(simulation::Run::new(&doc.circuit, speed));
+                    self.status =
+                        "Simulation en cours : cliquer les cases des distributeurs pour les manœuvrer.".to_owned();
+                }
+            },
+            Action::SimPause => {
+                if let Some(run) = doc.run.as_mut() {
+                    run.running = false;
+                }
+            }
+            Action::SimStep => {
+                if doc.run.is_none() {
+                    doc.run = Some(simulation::Run::new(&doc.circuit, speed));
+                }
+                if let Some(run) = doc.run.as_mut() {
+                    run.running = false;
+                    if let Err(e) = run.engine.advance(&doc.circuit, simulation::STEP_S) {
+                        doc.run = None;
+                        self.status = format!("Simulation arrêtée : {e}");
+                    }
+                }
+            }
+            Action::SimStop => {
+                doc.run = None;
+                self.status = "Simulation arrêtée, circuit remis au repos.".to_owned();
+            }
+            Action::SimSpeed(i) => {
+                self.speed = simulation::SPEEDS.get(i).copied().unwrap_or(1.0);
+                for d in &mut self.docs {
+                    if let Some(run) = d.run.as_mut() {
+                        run.speed = self.speed;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -174,6 +412,7 @@ impl HydroPneuApp {
         if ctx.wants_keyboard_input() {
             return;
         }
+        let running = self.sim_status().running;
         ctx.input(|i| {
             let cmd = i.modifiers.command;
             if cmd && i.key_pressed(Key::Z) {
@@ -182,12 +421,24 @@ impl HydroPneuApp {
                 actions.push(Action::Redo);
             } else if i.key_pressed(Key::R) {
                 actions.push(Action::Rotate);
+            } else if i.key_pressed(Key::M) && !cmd {
+                actions.push(Action::Mirror);
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
                 actions.push(Action::Delete);
             } else if i.key_pressed(Key::F) && !cmd {
                 actions.push(Action::Fit);
+            } else if i.key_pressed(Key::Space) {
+                actions.push(if running { Action::SimPause } else { Action::SimStart });
             } else if cmd && i.key_pressed(Key::N) {
                 actions.push(Action::NewDocument);
+            } else if cmd && i.key_pressed(Key::O) {
+                actions.push(Action::Open);
+            } else if cmd && i.key_pressed(Key::S) {
+                actions.push(if i.modifiers.shift {
+                    Action::SaveAs
+                } else {
+                    Action::Save
+                });
             }
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -217,6 +468,26 @@ impl HydroPneuApp {
                 self.status = "Exemple ouvert : montage 1 du TP.".to_owned();
                 return;
             }
+            Action::Open => {
+                match files::pick_open(&self.inbox) {
+                    Some(Ok(p)) => self.open_picked(p),
+                    Some(Err(e)) => self.status = e,
+                    None => {}
+                }
+                return;
+            }
+            Action::Save | Action::SaveAs => {
+                self.save(action == Action::SaveAs);
+                return;
+            }
+            Action::ExportSvg => {
+                self.export_svg();
+                return;
+            }
+            Action::SimStart | Action::SimPause | Action::SimStep | Action::SimStop | Action::SimSpeed(_) => {
+                self.run_simulation(action);
+                return;
+            }
             _ => {}
         }
         let Some(doc) = self.docs.get_mut(self.active) else {
@@ -238,6 +509,15 @@ impl HydroPneuApp {
                     doc.checkpoint();
                     if let Some(c) = doc.circuit.component_mut(id) {
                         c.rotation = c.rotation.next();
+                    }
+                    doc.circuit.reroute(id);
+                }
+            }
+            Action::Mirror => {
+                if let Some(id) = doc.selection {
+                    doc.checkpoint();
+                    if let Some(c) = doc.circuit.component_mut(id) {
+                        c.mirrored = !c.mirrored;
                     }
                     doc.circuit.reroute(id);
                 }
@@ -274,7 +554,18 @@ impl HydroPneuApp {
                 }
                 Err(e) => self.status = e.to_string(),
             },
-            Action::ToggleTheme | Action::NewDocument | Action::OpenExample => {}
+            Action::ToggleTheme
+            | Action::NewDocument
+            | Action::OpenExample
+            | Action::Open
+            | Action::Save
+            | Action::SaveAs
+            | Action::ExportSvg
+            | Action::SimStart
+            | Action::SimPause
+            | Action::SimStep
+            | Action::SimStop
+            | Action::SimSpeed(_) => {}
         }
     }
 
@@ -296,19 +587,40 @@ impl HydroPneuApp {
                     actions.push(Action::NewDocument);
                     ui.close();
                 }
-                if ui.button("Ouvrir l'exemple : montage 1").clicked() {
-                    actions.push(Action::OpenExample);
-                    ui.close();
+                let has_doc = !self.docs.is_empty();
+                for (label, shortcut, action, enabled) in [
+                    ("Ouvrir…", "Ctrl O", Action::Open, true),
+                    ("Ouvrir l'exemple : montage 1", "", Action::OpenExample, true),
+                    ("Enregistrer", "Ctrl S", Action::Save, has_doc),
+                    ("Enregistrer sous…", "Maj Ctrl S", Action::SaveAs, has_doc),
+                ] {
+                    let button = egui::Button::new(label).shortcut_text(shortcut);
+                    if ui.add_enabled(enabled, button).clicked() {
+                        actions.push(action);
+                        ui.close();
+                    }
                 }
                 ui.separator();
-                if ui.button("Copier le montage (.hpn)").clicked() {
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Exporter le schéma (SVG)…"))
+                    .clicked()
+                {
+                    actions.push(Action::ExportSvg);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Copier le montage (.hpn)"))
+                    .clicked()
+                {
                     actions.push(Action::CopyHpn);
                     ui.close();
                 }
-                ui.add_enabled(false, egui::Button::new("Ouvrir…"))
-                    .on_disabled_hover_text("Ouverture des fichiers .hpn et .h+p : prochaine étape");
-                ui.add_enabled(false, egui::Button::new("Enregistrer"))
-                    .on_disabled_hover_text("Enregistrement .hpn : prochaine étape");
+                ui.separator();
+                ui.label(
+                    RichText::new("Glisser un fichier .hpn ou .h+p sur la fenêtre l'ouvre aussi.")
+                        .size(12.0)
+                        .color(pal.text_dim),
+                );
             });
             let (can_undo, can_redo) = self
                 .docs
@@ -386,7 +698,7 @@ impl HydroPneuApp {
 /// Carte « espace de travail » à gauche du ruban, comme « Conception » dans SolidCraft.
 fn workspace_card(ui: &mut Ui, pal: &Palette) {
     card(pal).show(ui, |ui| {
-        ui.set_width(132.0);
+        ui.set_width(120.0);
         ui.set_height(112.0);
         ui.vertical_centered(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
@@ -407,9 +719,10 @@ fn workspace_card(ui: &mut Ui, pal: &Palette) {
 }
 
 /// Commandes de simulation flottantes, en haut à droite du schéma.
-fn simulation_overlay(ui: &mut Ui, pal: &Palette) {
+fn simulation_overlay(ui: &mut Ui, pal: &Palette, sim: simulation::Status) -> Option<Action> {
+    let mut action = None;
     let canvas = ui.min_rect();
-    let size = vec2(250.0, 40.0);
+    let size = vec2(262.0, 40.0);
     let rect = egui::Rect::from_min_size(canvas.right_top() + vec2(-size.x - 14.0, 14.0), size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         Frame::new()
@@ -419,15 +732,28 @@ fn simulation_overlay(ui: &mut Ui, pal: &Palette) {
             .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    const SOON: &str = "Le moteur de calcul arrive à l'étape 3";
-                    for glyph in ["▶", "⏸", "⏭", "⏹"] {
-                        bar_button(ui, pal, glyph, SOON, false);
+                    let buttons = [
+                        ("▶", "Démarrer (Espace)", !sim.running, Action::SimStart),
+                        ("⏸", "Pause (Espace)", sim.running, Action::SimPause),
+                        ("⏭", "Pas à pas : 0,1 s", !sim.running, Action::SimStep),
+                        ("⏹", "Arrêt : circuit remis au repos", sim.started, Action::SimStop),
+                    ];
+                    for (glyph, tip, enabled, a) in buttons {
+                        if bar_button(ui, pal, glyph, tip, enabled).clicked() {
+                            action = Some(a);
+                        }
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new("t = 0,000 s").monospace().color(pal.text_dim));
+                    let color = if sim.running { pal.ok } else { pal.text_dim };
+                    ui.label(
+                        RichText::new(simulation::format_time(sim.time))
+                            .monospace()
+                            .color(color),
+                    );
                 });
             });
     });
+    action
 }
 
 impl eframe::App for HydroPneuApp {
@@ -446,6 +772,61 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| app.show(ctx));
+    }
+
+    #[test]
+    fn simulation_runs_from_the_app() {
+        use hydropneu_core::{Params, ValvePosition};
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::SimStart, &ctx);
+        assert!(app.sim_status().running);
+        // Manœuvre du distributeur en cours de simulation.
+        let doc = &mut app.docs[0];
+        let valve = doc
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.kind() == ComponentKind::Valve43)
+            .unwrap()
+            .id;
+        if let Some(Params::Valve43 { position, .. }) = doc.circuit.component_mut(valve).map(|c| &mut c.params) {
+            *position = ValvePosition::Left;
+        }
+        doc.selection = Some(valve);
+        for _ in 0..10 {
+            app.run(Action::SimStep, &ctx);
+        }
+        let status = app.sim_status();
+        assert!(!status.running && (status.time - 1.0).abs() < 1e-6);
+        let cyl = app.docs[0]
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.kind() == ComponentKind::DoubleActingCylinder)
+            .unwrap()
+            .id;
+        let rod = app.docs[0].run.as_ref().unwrap().engine.rod(cyl).unwrap();
+        assert!(rod.position_mm > 10.0, "{rod:?}");
+        // Dessin avec la simulation active, mesures comprises.
+        app.tab = RibbonTab::Simulation;
+        app.docs[0].selection = Some(cyl);
+        run_frame(&mut app, &ctx);
+        app.run(Action::SimSpeed(4), &ctx);
+        assert_eq!(app.docs[0].run.as_ref().unwrap().speed, 5.0);
+        app.run(Action::SimStop, &ctx);
+        assert!(!app.sim_status().started);
+    }
+
+    #[test]
+    fn an_incomplete_circuit_does_not_start() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::NewDocument, &ctx);
+        app.run(Action::Insert(ComponentKind::FixedPump), &ctx);
+        app.run(Action::SimStart, &ctx);
+        assert!(!app.sim_status().started);
+        assert!(app.status.contains("incomplet"), "{}", app.status);
     }
 
     #[test]
@@ -468,6 +849,10 @@ mod tests {
             ..Default::default()
         };
         let mut texts = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            ..input
+        };
         for _ in 0..3 {
             let out = ctx.run(input.clone(), |ctx| app.show(ctx));
             texts = out
@@ -491,6 +876,14 @@ mod tests {
         let (_, clip) = sources.expect("libellé du groupe Sources dessiné");
         assert!(clip.height() > 20.0, "groupe Sources découpé : {clip:?}");
         assert!(texts.iter().any(|(t, _)| t == "Pompe"), "bouton Pompe absent");
+        let (_, clip) = texts
+            .iter()
+            .find(|(t, _)| t == "Supprimer")
+            .expect("bouton Supprimer dessiné");
+        assert!(
+            clip.max.x <= 1440.0 && clip.width() > 40.0,
+            "groupe Disposer hors de l'écran : {clip:?}"
+        );
     }
 
     #[test]
@@ -508,6 +901,29 @@ mod tests {
         app.run(Action::Undo, &ctx);
         app.run(Action::Undo, &ctx);
         assert_eq!(app.docs[0].circuit, examples::montage1());
+    }
+
+    #[test]
+    fn opening_files_adds_documents() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        let text = hydropneu_format::to_string(&examples::montage1()).unwrap();
+        app.open_picked(files::Picked {
+            name: "copie.hpn".to_owned(),
+            bytes: text.into_bytes(),
+            path: None,
+        });
+        assert_eq!(app.docs.len(), 2);
+        assert_eq!(app.active, 1);
+        assert!(app.report.is_none());
+        app.open_picked(files::Picked {
+            name: "image.png".to_owned(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+            path: None,
+        });
+        assert_eq!(app.docs.len(), 2, "fichier refusé");
+        assert!(app.status.contains("image.png"), "{}", app.status);
+        run_frame(&mut app, &ctx);
     }
 
     #[test]

@@ -5,7 +5,12 @@
 //! (egui, SVG, export) applique la rotation, la translation et l'échelle.
 //! Aucun dessin n'est repris du logiciel d'origine.
 
-use hydropneu_core::{ComponentKind, Params, Rotation, ValvePosition};
+pub mod svg;
+
+use hydropneu_core::{
+    Circuit, Command, Component, ComponentKind, Connection, Controls, Params, Rotation, Side, ValveCenter,
+    ValvePosition,
+};
 
 /// Point dans le repère local, en pas de grille.
 pub type V = [f32; 2];
@@ -95,6 +100,189 @@ fn arrow(a: V, b: V, line: Line, out: &mut Vec<Prim>) {
     });
 }
 
+fn rect(min: V, max: V, line: Line, fill: Option<Paint>) -> Prim {
+    Prim::Rect { min, max, line, fill }
+}
+
+fn polyline(pts: &[V], line: Line) -> Prim {
+    Prim::Polyline {
+        pts: pts.to_vec(),
+        closed: false,
+        line,
+    }
+}
+
+/// Bouts de conduite d'un composant en ligne (entrée en haut, sortie en bas).
+fn inline_stubs(half: f32, out: &mut Vec<Prim>) {
+    out.push(seg([0.0, -3.0], [0.0, -half], Line::Normal));
+    out.push(seg([0.0, half], [0.0, 3.0], Line::Normal));
+}
+
+/// Ressort réglable à droite d'un carré de demi-côté 2.
+fn adjustable_spring(out: &mut Vec<Prim>) {
+    out.push(polyline(
+        &[[2.0, 0.0], [2.5, -0.8], [3.0, 0.8], [3.5, -0.8], [4.0, 0.8], [4.5, 0.0]],
+        Line::Thin,
+    ));
+    arrow([2.3, 1.6], [4.4, -1.6], Line::Thin, out);
+}
+
+/// Valve de pression à action directe (limiteur, clapet de séquence).
+fn pressure_valve(out: &mut Vec<Prim>) {
+    inline_stubs(2.0, out);
+    out.push(rect([-2.0, -2.0], [2.0, 2.0], Line::Normal, Some(Paint::Background)));
+    // Passage normalement fermé : flèche décalée de l'axe des orifices.
+    arrow([0.8, -1.4], [0.8, 1.4], Line::Normal, out);
+    // Pilotage par la pression d'entrée.
+    out.push(polyline(
+        &[[0.0, -2.6], [-3.0, -2.6], [-3.0, 0.0], [-2.0, 0.0]],
+        Line::Dashed,
+    ));
+    adjustable_spring(out);
+}
+
+/// Étranglement réglable sur l'axe vertical, centré en (0, 0).
+fn restriction(out: &mut Vec<Prim>) {
+    out.push(seg([0.0, -3.0], [0.0, 3.0], Line::Normal));
+    for s in [-1.0_f32, 1.0] {
+        out.push(polyline(
+            &[[0.9 * s, -1.3], [0.35 * s, -0.45], [0.35 * s, 0.45], [0.9 * s, 1.3]],
+            Line::Normal,
+        ));
+    }
+    arrow([-1.5, 1.5], [1.5, -1.5], Line::Thin, out);
+}
+
+/// Clapet anti-retour en dérivation à droite (`x` > 0), passant de la
+/// sortie vers l'entrée (de bas en haut).
+fn bypass_check_valve(x: f32, y: f32, out: &mut Vec<Prim>) {
+    out.push(polyline(&[[0.0, -y], [x, -y], [x, y], [0.0, y]], Line::Normal));
+    // Siège en V ouvert vers le haut, bille posée dessus.
+    out.push(polyline(&[[x - 0.9, -0.2], [x, 0.8], [x + 0.9, -0.2]], Line::Normal));
+    out.push(Prim::Circle {
+        c: [x, -0.35],
+        r: 0.6,
+        line: Line::Normal,
+        fill: Some(Paint::Background),
+    });
+}
+
+/// Orifice obturé (trait et butée), de `edge` vers l'intérieur de la case.
+fn blocked(x: f32, edge: f32, out: &mut Vec<Prim>) {
+    let inner = edge - edge.signum();
+    out.push(seg([x, edge], [x, inner], Line::Normal));
+    out.push(seg([x - 0.6, inner], [x + 0.6, inner], Line::Normal));
+}
+
+fn cell(x0: f32, active: bool) -> Prim {
+    rect(
+        [x0, -2.0],
+        [x0 + 6.0, 2.0],
+        Line::Normal,
+        Some(if active { Paint::AccentSoft } else { Paint::Background }),
+    )
+}
+
+/// Points d'un arc de cercle (angles en radians, y vers le bas).
+fn arc(c: V, r: f32, from: f32, to: f32) -> Vec<V> {
+    (0..=8)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / 8.0;
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Ressort horizontal partant du bord `x` vers l'extérieur (`s` = ±1).
+fn spring(x: f32, s: f32, y: f32, out: &mut Vec<Prim>) {
+    let pts: Vec<V> = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let dy = match i {
+                0 | 5 => 0.0,
+                i if i % 2 == 1 => -0.7,
+                _ => 0.7,
+            };
+            [x + s * d, y + dy]
+        })
+        .collect();
+    out.push(polyline(&pts, Line::Thin));
+}
+
+/// Commande d'un côté de distributeur, du bord `x` vers l'extérieur (`s` = ±1).
+fn command(cmd: Command, x: f32, s: f32, y: f32, out: &mut Vec<Prim>) {
+    let at = |d: f32, dy: f32| [x + s * d, y + dy];
+    match cmd {
+        Command::None => {}
+        Command::Lever => {
+            out.push(seg(at(0.0, 0.0), at(1.5, 0.0), Line::Normal));
+            out.push(seg(at(1.5, 0.0), at(2.5, -1.2), Line::Normal));
+        }
+        Command::PushButton => {
+            out.push(seg(at(0.0, 0.0), at(1.4, 0.0), Line::Normal));
+            // Tête bombée vers l'extérieur.
+            let c = at(1.4, 0.0);
+            let (from, to) = if s > 0.0 {
+                (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)
+            } else {
+                (std::f32::consts::FRAC_PI_2, 3.0 * std::f32::consts::FRAC_PI_2)
+            };
+            out.push(polyline(&arc(c, 0.8, from, to), Line::Normal));
+            out.push(seg(at(1.4, -0.8), at(1.4, 0.8), Line::Normal));
+        }
+        Command::Pedal => {
+            out.push(seg(at(0.0, 0.0), at(1.2, 0.0), Line::Normal));
+            out.push(seg(at(1.2, 1.0), at(2.6, -1.0), Line::Normal));
+            out.push(seg(at(1.2, 1.0), at(1.8, 1.0), Line::Normal));
+        }
+        Command::Roller => {
+            out.push(seg(at(0.0, 0.0), at(1.3, 0.0), Line::Normal));
+            out.push(Prim::Circle {
+                c: at(1.9, 0.0),
+                r: 0.6,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+        }
+        Command::Solenoid => {
+            let (a, b) = (at(0.0, -0.9), at(1.8, 0.9));
+            out.push(rect(
+                [a[0].min(b[0]), a[1]],
+                [a[0].max(b[0]), b[1]],
+                Line::Normal,
+                Some(Paint::Background),
+            ));
+            out.push(seg(at(0.3, 0.9), at(1.5, -0.9), Line::Normal));
+        }
+        Command::Pilot => {
+            out.push(seg(at(2.8, 0.0), at(0.9, 0.0), Line::Dashed));
+            out.push(Prim::Polygon {
+                pts: vec![at(0.0, 0.0), at(0.9, -0.5), at(0.9, 0.5)],
+                fill: Paint::Ink,
+            });
+        }
+    }
+}
+
+/// Un côté de distributeur : commande et ressort ; empilés s'il y a les deux.
+fn side(sd: Side, x: f32, s: f32, out: &mut Vec<Prim>) {
+    match (sd.command, sd.spring) {
+        (Command::None, false) => {}
+        (Command::None, true) => spring(x, s, 0.0, out),
+        (cmd, false) => command(cmd, x, s, 0.0, out),
+        (cmd, true) => {
+            command(cmd, x, s, -0.9, out);
+            spring(x, s, 1.1, out);
+        }
+    }
+}
+
+fn controls(c: &Controls, left: f32, right: f32, out: &mut Vec<Prim>) {
+    side(c.left, left, -1.0, out);
+    side(c.right, right, 1.0, out);
+}
+
 /// Primitives du symbole d'un composant.
 pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
     let mut out = Vec::new();
@@ -106,6 +294,14 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 line: Line::Normal,
                 fill: Some(Paint::Background),
             });
+            out.push(Prim::Text {
+                pos: [0.0, 0.0],
+                text: "M",
+                size: 2.6,
+            });
+        }
+        Params::ThermalEngine { .. } => {
+            out.push(rect([-3.0, -3.0], [3.0, 3.0], Line::Normal, Some(Paint::Background)));
             out.push(Prim::Text {
                 pos: [0.0, 0.0],
                 text: "M",
@@ -124,79 +320,190 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 fill: Paint::Ink,
             });
         }
-        Params::Tank => {
-            out.push(Prim::Polyline {
-                pts: vec![[-2.5, 0.6], [-2.5, 2.5], [2.5, 2.5], [2.5, 0.6]],
-                closed: false,
+        Params::HydraulicMotor { .. } => {
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 3.0,
                 line: Line::Normal,
+                fill: Some(Paint::Background),
             });
+            // Triangles pointés vers l'intérieur : récepteur, deux sens.
+            out.push(Prim::Polygon {
+                pts: vec![[0.0, -1.2], [-1.2, -2.75], [1.2, -2.75]],
+                fill: Paint::Ink,
+            });
+            out.push(Prim::Polygon {
+                pts: vec![[0.0, 1.2], [-1.2, 2.75], [1.2, 2.75]],
+                fill: Paint::Ink,
+            });
+            // Arbre de sortie.
+            out.push(seg([3.0, -0.25], [4.5, -0.25], Line::Thin));
+            out.push(seg([3.0, 0.25], [4.5, 0.25], Line::Thin));
+        }
+        Params::Tank => {
+            out.push(polyline(
+                &[[-2.5, 0.6], [-2.5, 2.5], [2.5, 2.5], [2.5, 0.6]],
+                Line::Normal,
+            ));
             out.push(seg([0.0, 0.0], [0.0, 1.8], Line::Normal));
         }
-        Params::DoubleActingCylinder { load_mass_kg, .. } => {
-            let e = dynamic.extension.clamp(0.0, 1.0);
-            let piston_y = 6.0 - 12.0 * e;
-            let rod_top = piston_y - 0.5 - 15.0;
-            out.push(Prim::Rect {
-                min: [-2.0, -8.0],
-                max: [2.0, 8.0],
+        Params::Accumulator { .. } => {
+            out.push(seg([0.0, 0.0], [0.0, -1.0], Line::Normal));
+            let mut capsule = arc([0.0, -2.6], 1.6, 0.0, std::f32::consts::PI);
+            capsule.extend(arc([0.0, -5.4], 1.6, std::f32::consts::PI, 2.0 * std::f32::consts::PI));
+            out.push(Prim::Polygon {
+                pts: capsule.clone(),
+                fill: Paint::Background,
+            });
+            out.push(Prim::Polyline {
+                pts: capsule,
+                closed: true,
                 line: Line::Normal,
-                fill: Some(Paint::Background),
             });
-            out.push(Prim::Rect {
-                min: [-0.5, rod_top],
-                max: [0.5, piston_y - 0.5],
-                line: Line::Normal,
-                fill: Some(Paint::Background),
+            // Séparateur gaz / huile.
+            out.push(seg([-1.6, -4.0], [1.6, -4.0], Line::Normal));
+            out.push(Prim::Polygon {
+                pts: vec![[0.0, -6.4], [-0.6, -5.5], [0.6, -5.5]],
+                fill: Paint::Ink,
             });
-            out.push(Prim::Rect {
-                min: [-2.0, piston_y - 0.5],
-                max: [2.0, piston_y + 0.5],
-                line: Line::Thin,
-                fill: Some(Paint::Ink),
-            });
-            if *load_mass_kg > 0.0 {
-                out.push(Prim::Rect {
-                    min: [-2.2, rod_top - 3.0],
-                    max: [2.2, rod_top],
-                    line: Line::Normal,
-                    fill: Some(Paint::Background),
-                });
-                out.push(Prim::Text {
-                    pos: [0.0, rod_top - 1.5],
-                    text: "m",
-                    size: 1.8,
-                });
+        }
+        Params::SingleActingCylinder { load_mass_kg, .. } => {
+            let piston_y = cylinder(dynamic, *load_mass_kg, &mut out);
+            // Ressort de rappel dans la chambre côté tige (de l'aération au piston).
+            let top = -8.0;
+            let n = 6;
+            let pts: Vec<V> = (0..=n)
+                .map(|i| {
+                    let y = top + (piston_y - 0.5 - top) * i as f32 / n as f32;
+                    let x = if i == 0 || i == n {
+                        0.0
+                    } else if i % 2 == 1 {
+                        -1.5
+                    } else {
+                        1.5
+                    };
+                    [x, y]
+                })
+                .collect();
+            out.push(polyline(&pts, Line::Thin));
+        }
+        Params::DoubleActingCylinder {
+            load_mass_kg,
+            cushioned,
+            ..
+        } => {
+            cylinder(dynamic, *load_mass_kg, &mut out);
+            if *cushioned {
+                for y in [-8.0_f32, 8.0] {
+                    let inner = y - y.signum() * 1.4;
+                    out.push(rect([-0.9, inner.min(y)], [0.9, inner.max(y)], Line::Thin, None));
+                }
             }
         }
-        Params::Valve43ClosedCenter { position } => valve43(*position, &mut out),
-        Params::ReliefValve { .. } => {
-            out.push(seg([0.0, -3.0], [0.0, -2.0], Line::Normal));
-            out.push(seg([0.0, 2.0], [0.0, 3.0], Line::Normal));
-            out.push(Prim::Rect {
-                min: [-2.0, -2.0],
-                max: [2.0, 2.0],
-                line: Line::Normal,
-                fill: Some(Paint::Background),
-            });
-            // Passage normalement fermé : flèche décalée de l'axe des orifices.
-            arrow([0.8, -1.4], [0.8, 1.4], Line::Normal, &mut out);
-            // Pilotage par la pression d'entrée.
-            out.push(Prim::Polyline {
-                pts: vec![[0.0, -2.6], [-3.0, -2.6], [-3.0, 0.0], [-2.0, 0.0]],
-                closed: false,
-                line: Line::Dashed,
-            });
-            // Ressort réglable.
-            out.push(Prim::Polyline {
-                pts: vec![[2.0, 0.0], [2.5, -0.8], [3.0, 0.8], [3.5, -0.8], [4.0, 0.8], [4.5, 0.0]],
-                closed: false,
-                line: Line::Thin,
-            });
-            arrow([2.3, 1.6], [4.4, -1.6], Line::Thin, &mut out);
+        Params::DoubleRodCylinder { load_mass_kg, .. } => {
+            let piston_y = cylinder(dynamic, *load_mass_kg, &mut out);
+            out.push(rect(
+                [-0.5, piston_y + 0.5],
+                [0.5, piston_y + 14.5],
+                Line::Normal,
+                Some(Paint::Background),
+            ));
+            // Le corps repasse par-dessus la tige basse.
+            out.push(rect([-2.0, piston_y + 0.5], [2.0, 8.0], Line::Normal, None));
+        }
+        Params::Valve22 {
+            normally_open,
+            actuated,
+            controls: c,
+        } => {
+            out.push(cell(-6.0, *actuated));
+            out.push(cell(0.0, !*actuated));
+            // Case de droite (repos) : orifices à x = 3.
+            let (open_x, closed_x) = if *normally_open { (3.0, -3.0) } else { (-3.0, 3.0) };
+            arrow([open_x, 1.6], [open_x, -1.6], Line::Normal, &mut out);
+            blocked(closed_x, 2.0, &mut out);
+            blocked(closed_x, -2.0, &mut out);
+            controls(c, -6.0, 6.0, &mut out);
+        }
+        Params::Valve32 {
+            normally_open,
+            actuated,
+            controls: c,
+        } => {
+            out.push(cell(-6.0, *actuated));
+            out.push(cell(0.0, !*actuated));
+            // Orifices sur la case de repos : A (1, -2), P (1, 2), T (5, 2).
+            let (pa, at) = if *normally_open { (1.0, -5.0) } else { (-5.0, 1.0) };
+            // Case P→A (A ouvert sur P, T obturé).
+            arrow([pa, 1.6], [pa, -1.6], Line::Normal, &mut out);
+            blocked(pa + 4.0, 2.0, &mut out);
+            // Case A→T (P obturé).
+            arrow([at, -1.6], [at + 4.0, 1.6], Line::Normal, &mut out);
+            blocked(at, 2.0, &mut out);
+            controls(c, -6.0, 6.0, &mut out);
+        }
+        Params::Valve42 { actuated, controls: c } => {
+            out.push(cell(-6.0, *actuated));
+            out.push(cell(0.0, !*actuated));
+            // Case de gauche : P→A, B→T ; de droite (repos) : P→B, A→T.
+            arrow([-5.0, 1.6], [-5.0, -1.6], Line::Normal, &mut out);
+            arrow([-1.0, -1.6], [-1.0, 1.6], Line::Normal, &mut out);
+            arrow([1.0, 1.6], [5.0, -1.6], Line::Normal, &mut out);
+            arrow([1.0, -1.6], [5.0, 1.6], Line::Normal, &mut out);
+            controls(c, -6.0, 6.0, &mut out);
+        }
+        Params::Valve43 {
+            center,
+            position,
+            controls: c,
+        } => {
+            valve43(*center, *position, &mut out);
+            controls(c, -9.0, 9.0, &mut out);
+        }
+        Params::CheckValve { .. } => {
+            out.push(seg([0.0, -3.0], [0.0, -0.8], Line::Normal));
+            out.push(seg([0.0, 0.95], [0.0, 3.0], Line::Normal));
+            check(&mut out);
+        }
+        Params::PilotCheckValve { .. } => {
+            out.push(seg([0.0, -3.0], [0.0, -0.8], Line::Normal));
+            out.push(seg([0.0, 0.95], [0.0, 3.0], Line::Normal));
+            check(&mut out);
+            // Pilotage X : déverrouille le clapet.
+            out.push(polyline(&[[-3.0, 0.0], [-1.6, 0.0], [-0.6, 0.35]], Line::Dashed));
+        }
+        Params::ReliefValve { .. } => pressure_valve(&mut out),
+        Params::SequenceValve { .. } => {
+            pressure_valve(&mut out);
+            // Drain extérieur.
+            out.push(polyline(&[[-1.2, 2.0], [-1.2, 3.0], [-2.4, 3.0]], Line::Dashed));
+        }
+        Params::PressureReducingValve { .. } => {
+            inline_stubs(2.0, &mut out);
+            out.push(rect([-2.0, -2.0], [2.0, 2.0], Line::Normal, Some(Paint::Background)));
+            // Normalement ouvert : passage sur l'axe.
+            arrow([0.0, -1.4], [0.0, 1.4], Line::Normal, &mut out);
+            // Pilotage par la pression de sortie.
+            out.push(polyline(
+                &[[0.0, 2.6], [-3.0, 2.6], [-3.0, 0.0], [-2.0, 0.0]],
+                Line::Dashed,
+            ));
+            adjustable_spring(&mut out);
+        }
+        Params::Throttle { .. } => restriction(&mut out),
+        Params::FlowRestrictor { .. } => {
+            restriction(&mut out);
+            bypass_check_valve(3.2, 2.4, &mut out);
+        }
+        Params::FlowRegulator { .. } => {
+            out.push(rect([-2.2, -2.2], [2.0, 2.2], Line::Normal, Some(Paint::Background)));
+            restriction(&mut out);
+            // Balance de pression : flèche verticale dans le boîtier.
+            arrow([-1.4, 1.4], [-1.4, -1.4], Line::Thin, &mut out);
+            bypass_check_valve(3.6, 2.7, &mut out);
         }
         Params::Filter { .. } => {
-            out.push(seg([0.0, -3.0], [0.0, -2.0], Line::Normal));
-            out.push(seg([0.0, 2.0], [0.0, 3.0], Line::Normal));
+            inline_stubs(2.0, &mut out);
             let diamond = vec![[0.0, -2.0], [2.0, 0.0], [0.0, 2.0], [-2.0, 0.0]];
             out.push(Prim::Polygon {
                 pts: diamond.clone(),
@@ -221,75 +528,160 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
     out
 }
 
-/// Abscisses des trois cases du distributeur 4/3.
-const CELLS: [(ValvePosition, f32); 3] = [
-    (ValvePosition::Left, -9.0),
-    (ValvePosition::Center, -3.0),
-    (ValvePosition::Right, 3.0),
-];
-
-fn valve43(position: ValvePosition, out: &mut Vec<Prim>) {
-    for (pos, x0) in CELLS {
-        out.push(Prim::Rect {
-            min: [x0, -2.0],
-            max: [x0 + 6.0, 2.0],
-            line: Line::Normal,
-            fill: Some(if pos == position {
-                Paint::AccentSoft
-            } else {
-                Paint::Background
-            }),
+/// Corps, tige et piston d'un vérin vertical (tige vers le haut) ; masse
+/// éventuelle en bout de tige. Rend l'ordonnée du piston.
+fn cylinder(dynamic: Dynamic, load_mass_kg: f64, out: &mut Vec<Prim>) -> f32 {
+    let e = dynamic.extension.clamp(0.0, 1.0);
+    let piston_y = 6.0 - 12.0 * e;
+    let rod_top = piston_y - 0.5 - 15.0;
+    out.push(rect([-2.0, -8.0], [2.0, 8.0], Line::Normal, Some(Paint::Background)));
+    out.push(rect(
+        [-0.5, rod_top],
+        [0.5, piston_y - 0.5],
+        Line::Normal,
+        Some(Paint::Background),
+    ));
+    out.push(rect(
+        [-2.0, piston_y - 0.5],
+        [2.0, piston_y + 0.5],
+        Line::Thin,
+        Some(Paint::Ink),
+    ));
+    if load_mass_kg > 0.0 {
+        out.push(rect(
+            [-2.2, rod_top - 3.0],
+            [2.2, rod_top],
+            Line::Normal,
+            Some(Paint::Background),
+        ));
+        out.push(Prim::Text {
+            pos: [0.0, rod_top - 1.5],
+            text: "m",
+            size: 1.8,
         });
+    }
+    piston_y
+}
+
+/// Clapet sur l'axe : passage libre de haut en bas (siège en V ouvert vers
+/// le bas, bille dessous).
+fn check(out: &mut Vec<Prim>) {
+    out.push(polyline(&[[-0.9, 0.2], [0.0, -0.8], [0.9, 0.2]], Line::Normal));
+    out.push(Prim::Circle {
+        c: [0.0, 0.35],
+        r: 0.6,
+        line: Line::Normal,
+        fill: Some(Paint::Background),
+    });
+}
+
+/// Abscisse du bord gauche de chaque case d'un distributeur.
+fn cells(kind: ComponentKind) -> &'static [f32] {
+    match kind {
+        ComponentKind::Valve43 => &[-9.0, -3.0, 3.0],
+        ComponentKind::Valve22 | ComponentKind::Valve32 | ComponentKind::Valve42 => &[-6.0, 0.0],
+        _ => &[],
+    }
+}
+
+fn valve43(center: ValveCenter, position: ValvePosition, out: &mut Vec<Prim>) {
+    for (x0, p) in [-9.0, -3.0, 3.0].into_iter().zip(ValvePosition::ALL) {
+        out.push(cell(x0, p == position));
     }
     // Case de gauche : passages parallèles P→A et B→T.
     arrow([-8.0, 1.6], [-8.0, -1.6], Line::Normal, out);
     arrow([-4.0, -1.6], [-4.0, 1.6], Line::Normal, out);
-    // Case centrale : quatre orifices obturés.
-    for x in [-2.0_f32, 2.0] {
-        out.push(seg([x, -2.0], [x, -1.0], Line::Normal));
-        out.push(seg([x - 0.6, -1.0], [x + 0.6, -1.0], Line::Normal));
-        out.push(seg([x, 2.0], [x, 1.0], Line::Normal));
-        out.push(seg([x - 0.6, 1.0], [x + 0.6, 1.0], Line::Normal));
+    // Case centrale : P (-2, 2), T (2, 2), A (-2, -2), B (2, -2).
+    match center {
+        ValveCenter::Closed => {
+            for (x, edge) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
+                blocked(x, edge, out);
+            }
+        }
+        ValveCenter::Tandem => {
+            blocked(-2.0, -2.0, out);
+            blocked(2.0, -2.0, out);
+            out.push(polyline(
+                &[[-2.0, 2.0], [-2.0, 0.8], [2.0, 0.8], [2.0, 2.0]],
+                Line::Normal,
+            ));
+        }
+        ValveCenter::Open => {
+            out.push(seg([-2.0, -2.0], [-2.0, 2.0], Line::Normal));
+            out.push(seg([2.0, -2.0], [2.0, 2.0], Line::Normal));
+            out.push(seg([-2.0, 0.0], [2.0, 0.0], Line::Normal));
+        }
+        ValveCenter::Float => {
+            blocked(-2.0, 2.0, out);
+            out.push(seg([2.0, -2.0], [2.0, 2.0], Line::Normal));
+            out.push(polyline(&[[-2.0, -2.0], [-2.0, -0.6], [2.0, -0.6]], Line::Normal));
+        }
     }
     // Case de droite : passages croisés P→B et A→T.
     arrow([4.0, 1.6], [8.0, -1.6], Line::Normal, out);
     arrow([4.0, -1.6], [8.0, 1.6], Line::Normal, out);
-    // Commande manuelle par levier, des deux côtés.
-    for s in [-1.0_f32, 1.0] {
-        out.push(seg([9.0 * s, 0.0], [10.5 * s, 0.0], Line::Normal));
-        out.push(seg([10.5 * s, 0.0], [11.5 * s, -1.2], Line::Normal));
-    }
 }
 
-/// Case du distributeur 4/3 sous un point du repère local.
-pub fn valve43_cell_at(local: V) -> Option<ValvePosition> {
+/// Case d'un distributeur sous un point du repère local (0 = la plus à gauche).
+pub fn cell_at(kind: ComponentKind, local: V) -> Option<usize> {
     let [x, y] = local;
     if !(-2.0..=2.0).contains(&y) {
         return None;
     }
-    CELLS
-        .iter()
-        .find(|(_, x0)| x >= *x0 && x <= x0 + 6.0)
-        .map(|(pos, _)| *pos)
+    cells(kind).iter().position(|x0| x >= *x0 && x <= x0 + 6.0)
 }
 
 /// Position d'un orifice dans le repère local.
 pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
     use ComponentKind as K;
     let v = match (kind, port) {
-        (K::ElectricMotor, "shaft") => [3.0, 0.0],
+        (K::ElectricMotor | K::ThermalEngine, "shaft") => [3.0, 0.0],
         (K::FixedPump, "shaft") => [-3.0, 0.0],
         (K::FixedPump, "out") => [0.0, -3.0],
         (K::FixedPump, "in") => [0.0, 3.0],
-        (K::Tank, "port") => [0.0, 0.0],
-        (K::DoubleActingCylinder, "cap") => [2.0, 7.0],
+        (K::HydraulicMotor, "A") => [0.0, -3.0],
+        (K::HydraulicMotor, "B") => [0.0, 3.0],
+        (K::Tank | K::Accumulator, "port") => [0.0, 0.0],
+        (K::DoubleActingCylinder | K::SingleActingCylinder, "cap") => [2.0, 7.0],
         (K::DoubleActingCylinder, "rod") => [2.0, -7.0],
-        (K::Valve43ClosedCenter, "A") => [-2.0, -2.0],
-        (K::Valve43ClosedCenter, "B") => [2.0, -2.0],
-        (K::Valve43ClosedCenter, "P") => [-2.0, 2.0],
-        (K::Valve43ClosedCenter, "T") => [2.0, 2.0],
-        (K::ReliefValve | K::Filter, "in") => [0.0, -3.0],
-        (K::ReliefValve | K::Filter, "out") => [0.0, 3.0],
+        (K::DoubleRodCylinder, "a") => [2.0, 7.0],
+        (K::DoubleRodCylinder, "b") => [2.0, -7.0],
+        (K::Valve43, "A") => [-2.0, -2.0],
+        (K::Valve43, "B") => [2.0, -2.0],
+        (K::Valve43, "P") => [-2.0, 2.0],
+        (K::Valve43, "T") => [2.0, 2.0],
+        (K::Valve42, "A") => [1.0, -2.0],
+        (K::Valve42, "B") => [5.0, -2.0],
+        (K::Valve42 | K::Valve32, "P") => [1.0, 2.0],
+        (K::Valve42 | K::Valve32, "T") => [5.0, 2.0],
+        (K::Valve32, "A") => [1.0, -2.0],
+        (K::Valve22, "P") => [3.0, 2.0],
+        (K::Valve22, "A") => [3.0, -2.0],
+        (K::PilotCheckValve, "X") => [-3.0, 0.0],
+        (
+            K::CheckValve
+            | K::PilotCheckValve
+            | K::ReliefValve
+            | K::SequenceValve
+            | K::PressureReducingValve
+            | K::Throttle
+            | K::FlowRestrictor
+            | K::FlowRegulator
+            | K::Filter,
+            "in",
+        ) => [0.0, -3.0],
+        (
+            K::CheckValve
+            | K::PilotCheckValve
+            | K::ReliefValve
+            | K::SequenceValve
+            | K::PressureReducingValve
+            | K::Throttle
+            | K::FlowRestrictor
+            | K::FlowRegulator
+            | K::Filter,
+            "out",
+        ) => [0.0, 3.0],
         (K::Tee, "1" | "2" | "3") => [0.0, 0.0],
         _ => return None,
     };
@@ -300,14 +692,150 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
 pub fn bounds(kind: ComponentKind) -> [f32; 4] {
     use ComponentKind as K;
     match kind {
-        K::ElectricMotor | K::FixedPump => [-3.0, -3.0, 3.0, 3.0],
+        K::ElectricMotor | K::ThermalEngine | K::FixedPump => [-3.0, -3.0, 3.0, 3.0],
+        K::HydraulicMotor => [-3.0, -3.0, 4.5, 3.0],
         K::Tank => [-2.5, 0.0, 2.5, 2.5],
-        K::DoubleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
-        K::Valve43ClosedCenter => [-11.5, -2.0, 11.5, 2.0],
-        K::ReliefValve => [-3.0, -3.0, 4.6, 3.0],
+        K::Accumulator => [-1.6, -7.0, 1.6, 0.0],
+        K::DoubleActingCylinder | K::SingleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
+        K::DoubleRodCylinder => [-2.2, -9.5, 2.2, 20.5],
+        K::Valve43 => [-12.0, -2.0, 12.0, 2.0],
+        K::Valve22 | K::Valve32 | K::Valve42 => [-9.0, -2.0, 9.0, 2.0],
+        K::CheckValve => [-1.0, -3.0, 1.0, 3.0],
+        K::PilotCheckValve => [-3.0, -3.0, 1.0, 3.0],
+        K::ReliefValve | K::SequenceValve | K::PressureReducingValve => [-3.0, -3.0, 4.6, 3.0],
+        K::Throttle => [-1.6, -3.0, 1.6, 3.0],
+        K::FlowRestrictor => [-1.6, -3.0, 4.1, 3.0],
+        K::FlowRegulator => [-2.2, -3.0, 4.5, 3.0],
         K::Filter => [-2.0, -3.0, 2.0, 3.0],
         K::Tee => [-0.8, -0.8, 0.8, 0.8],
     }
+}
+
+/// Sens de sortie d'un orifice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    fn other(self) -> Self {
+        match self {
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => Axis::Horizontal,
+        }
+    }
+}
+
+/// Sens dans lequel une conduite quitte un orifice (aucun pour un raccord en T).
+pub fn port_axis(kind: ComponentKind, port: &str, rotation: Rotation) -> Option<Axis> {
+    use ComponentKind as K;
+    let local = match (kind, port) {
+        (K::Tee, _) => return None,
+        (K::ElectricMotor | K::ThermalEngine | K::FixedPump, "shaft") => Axis::Horizontal,
+        (K::DoubleActingCylinder | K::SingleActingCylinder | K::DoubleRodCylinder, _) => Axis::Horizontal,
+        (K::PilotCheckValve, "X") => Axis::Horizontal,
+        _ => Axis::Vertical,
+    };
+    Some(match rotation {
+        Rotation::R0 | Rotation::R180 => local,
+        Rotation::R90 | Rotation::R270 => local.other(),
+    })
+}
+
+const EPS: f32 = 1e-3;
+
+/// Tracé orthogonal passant par `pts` : ajoute des coudes là où deux points
+/// successifs ne sont pas alignés, en partant dans le sens `start` et en
+/// arrivant dans le sens `end` quand ils sont connus.
+pub fn orthogonal_route(pts: &[V], start: Option<Axis>, end: Option<Axis>) -> Vec<V> {
+    let mut out: Vec<V> = Vec::with_capacity(pts.len() + 4);
+    let Some(first) = pts.first() else { return out };
+    out.push(*first);
+    let mut dir = start;
+    for (i, next) in pts.iter().enumerate().skip(1) {
+        let cur = *out.last().unwrap_or(first);
+        let (dx, dy) = (next[0] - cur[0], next[1] - cur[1]);
+        let last = i + 1 == pts.len();
+        if dx.abs() > EPS && dy.abs() > EPS {
+            let along = dir.unwrap_or(if dx.abs() >= dy.abs() {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            });
+            match (along, if last { end } else { None }) {
+                // Départ et arrivée dans le même sens : tracé en Z.
+                (Axis::Vertical, Some(Axis::Vertical)) => {
+                    let mid = ((cur[1] + next[1]) / 2.0).round();
+                    out.push([cur[0], mid]);
+                    out.push([next[0], mid]);
+                }
+                (Axis::Horizontal, Some(Axis::Horizontal)) => {
+                    let mid = ((cur[0] + next[0]) / 2.0).round();
+                    out.push([mid, cur[1]]);
+                    out.push([mid, next[1]]);
+                }
+                (Axis::Vertical, _) => out.push([cur[0], next[1]]),
+                (Axis::Horizontal, _) => out.push([next[0], cur[1]]),
+            }
+        }
+        let prev = *out.last().unwrap_or(first);
+        if (next[0] - prev[0]).abs() > EPS {
+            dir = Some(Axis::Horizontal);
+        } else if (next[1] - prev[1]).abs() > EPS {
+            dir = Some(Axis::Vertical);
+        }
+        out.push(*next);
+    }
+    out.dedup_by(|a, b| (a[0] - b[0]).abs() < EPS && (a[1] - b[1]).abs() < EPS);
+    out
+}
+
+fn mirror(v: V, mirrored: bool) -> V {
+    if mirrored {
+        [-v[0], v[1]]
+    } else {
+        v
+    }
+}
+
+/// Point du repère local d'un composant, en coordonnées du schéma.
+pub fn to_world(c: &Component, local: V) -> V {
+    let [x, y] = rotate(mirror(local, c.mirrored), c.rotation);
+    [x + c.pos.x as f32, y + c.pos.y as f32]
+}
+
+/// Inverse de [`to_world`].
+pub fn to_local(c: &Component, world: V) -> V {
+    let v = unrotate([world[0] - c.pos.x as f32, world[1] - c.pos.y as f32], c.rotation);
+    mirror(v, c.mirrored)
+}
+
+/// Rectangle englobant d'un composant, en coordonnées du schéma.
+pub fn world_bounds(c: &Component) -> [f32; 4] {
+    let [x0, y0, x1, y1] = rotated_bounds(c.kind(), c.rotation, c.mirrored);
+    let (px, py) = (c.pos.x as f32, c.pos.y as f32);
+    [x0 + px, y0 + py, x1 + px, y1 + py]
+}
+
+/// Position d'un orifice en coordonnées du schéma.
+pub fn port_world(c: &Component, port: &str) -> Option<V> {
+    Some(to_world(c, port_offset(c.kind(), port)?))
+}
+
+/// Tracé d'une conduite : orifice, points de passage, orifice, avec des
+/// coudes droits là où il en faut.
+pub fn connection_route(circuit: &Circuit, conn: &Connection) -> Option<Vec<V>> {
+    let ca = circuit.component(conn.a.component)?;
+    let cb = circuit.component(conn.b.component)?;
+    let mut pts = vec![port_world(ca, &conn.a.port)?];
+    pts.extend(conn.waypoints.iter().map(|w| [w.x as f32, w.y as f32]));
+    pts.push(port_world(cb, &conn.b.port)?);
+    Some(orthogonal_route(
+        &pts,
+        port_axis(ca.kind(), &conn.a.port, ca.rotation),
+        port_axis(cb.kind(), &conn.b.port, cb.rotation),
+    ))
 }
 
 /// Applique une rotation (sens horaire, y vers le bas).
@@ -332,10 +860,10 @@ pub fn unrotate(v: V, rotation: Rotation) -> V {
     rotate(v, inverse)
 }
 
-/// Rectangle englobant après rotation : [xmin, ymin, xmax, ymax].
-pub fn rotated_bounds(kind: ComponentKind, rotation: Rotation) -> [f32; 4] {
+/// Rectangle englobant après retournement puis rotation : [xmin, ymin, xmax, ymax].
+pub fn rotated_bounds(kind: ComponentKind, rotation: Rotation, mirrored: bool) -> [f32; 4] {
     let [x0, y0, x1, y1] = bounds(kind);
-    let corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|c| rotate(c, rotation));
+    let corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|c| rotate(mirror(c, mirrored), rotation));
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for [x, y] in corners {
         b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
@@ -382,20 +910,99 @@ mod tests {
         assert_eq!(rotate([1.0, 0.0], Rotation::R90), [0.0, 1.0]);
     }
 
+    fn is_orthogonal(pts: &[V]) -> bool {
+        pts.windows(2)
+            .all(|w| (w[0][0] - w[1][0]).abs() < 1e-3 || (w[0][1] - w[1][1]).abs() < 1e-3)
+    }
+
+    #[test]
+    fn route_adds_elbows() {
+        let r = orthogonal_route(&[[0.0, 0.0], [4.0, 6.0]], Some(Axis::Vertical), None);
+        assert_eq!(r, vec![[0.0, 0.0], [0.0, 6.0], [4.0, 6.0]]);
+        let r = orthogonal_route(&[[0.0, 0.0], [4.0, 6.0]], Some(Axis::Vertical), Some(Axis::Vertical));
+        assert_eq!(r, vec![[0.0, 0.0], [0.0, 3.0], [4.0, 3.0], [4.0, 6.0]]);
+        let r = orthogonal_route(
+            &[[0.0, 0.0], [5.0, 1.0], [5.0, 9.0], [7.0, 12.0]],
+            None,
+            Some(Axis::Vertical),
+        );
+        assert!(is_orthogonal(&r), "{r:?}");
+        assert_eq!(r.first(), Some(&[0.0, 0.0]));
+        assert_eq!(r.last(), Some(&[7.0, 12.0]));
+    }
+
+    #[test]
+    fn route_keeps_aligned_points_and_drops_duplicates() {
+        let r = orthogonal_route(&[[0.0, 0.0], [0.0, 0.0], [0.0, 5.0], [3.0, 5.0]], None, None);
+        assert_eq!(r, vec![[0.0, 0.0], [0.0, 5.0], [3.0, 5.0]]);
+    }
+
+    #[test]
+    fn port_axes_follow_rotation() {
+        use ComponentKind::*;
+        assert_eq!(port_axis(FixedPump, "out", Rotation::R0), Some(Axis::Vertical));
+        assert_eq!(port_axis(FixedPump, "out", Rotation::R90), Some(Axis::Horizontal));
+        assert_eq!(
+            port_axis(DoubleActingCylinder, "cap", Rotation::R0),
+            Some(Axis::Horizontal)
+        );
+        assert_eq!(port_axis(Tee, "1", Rotation::R0), None);
+    }
+
+    #[test]
+    fn every_port_has_a_position_within_bounds() {
+        for kind in ComponentKind::ALL {
+            let [x0, y0, x1, y1] = bounds(kind);
+            for p in kind.ports() {
+                let [x, y] = port_offset(kind, p.id).unwrap_or_else(|| panic!("{kind:?}.{}", p.id));
+                assert!(
+                    x >= x0 - 0.01 && x <= x1 + 0.01 && y >= y0 - 0.01 && y <= y1 + 0.01,
+                    "{kind:?}.{}",
+                    p.id
+                );
+            }
+            assert!(
+                !symbol(&kind.default_params(), Dynamic::default()).is_empty(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_command_is_drawn_on_both_sides() {
+        for cmd in Command::ALL.into_iter().skip(1) {
+            for spring in [false, true] {
+                let sd = Side { command: cmd, spring };
+                let mut out = Vec::new();
+                side(sd, -6.0, -1.0, &mut out);
+                assert!(!out.is_empty());
+                let mut right = Vec::new();
+                side(sd, 6.0, 1.0, &mut right);
+                assert_eq!(out.len(), right.len(), "{cmd:?}");
+            }
+        }
+    }
+
     #[test]
     fn valve_cells() {
-        assert_eq!(valve43_cell_at([-6.0, 0.0]), Some(ValvePosition::Left));
-        assert_eq!(valve43_cell_at([0.0, 1.0]), Some(ValvePosition::Center));
-        assert_eq!(valve43_cell_at([6.0, -1.0]), Some(ValvePosition::Right));
-        assert_eq!(valve43_cell_at([10.0, 0.0]), None);
-        assert_eq!(valve43_cell_at([0.0, 3.0]), None);
+        use ComponentKind::{Valve22, Valve43};
+        assert_eq!(cell_at(Valve43, [-6.0, 0.0]), Some(0));
+        assert_eq!(cell_at(Valve43, [0.0, 1.0]), Some(1));
+        assert_eq!(cell_at(Valve43, [6.0, -1.0]), Some(2));
+        assert_eq!(cell_at(Valve43, [10.0, 0.0]), None);
+        assert_eq!(cell_at(Valve43, [0.0, 3.0]), None);
+        assert_eq!(cell_at(Valve22, [-3.0, 0.0]), Some(0));
+        assert_eq!(cell_at(Valve22, [3.0, 0.0]), Some(1));
+        assert_eq!(cell_at(ComponentKind::Filter, [0.0, 0.0]), None);
     }
 
     #[test]
     fn active_cell_is_highlighted() {
         let prims = symbol(
-            &Params::Valve43ClosedCenter {
+            &Params::Valve43 {
+                center: ValveCenter::Tandem,
                 position: ValvePosition::Right,
+                controls: Controls::three_position(),
             },
             Dynamic::default(),
         );

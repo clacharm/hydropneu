@@ -6,6 +6,7 @@ use hydropneu_ui::widgets::{card, group_label, ribbon_button, ribbon_tab, vertic
 use hydropneu_ui::Palette;
 
 use crate::canvas::paint_symbol_icon;
+use crate::simulation::{self, Status};
 use crate::Action;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub fn commands() -> Vec<(String, Action)> {
     list.extend(
         [
             ("Rotation du composant (R)", Action::Rotate),
+            ("Retourner le composant (M)", Action::Mirror),
             ("Supprimer le composant (Suppr)", Action::Delete),
             ("Annuler (Ctrl Z)", Action::Undo),
             ("Rétablir (Ctrl Y)", Action::Redo),
@@ -54,7 +56,15 @@ pub fn commands() -> Vec<(String, Action)> {
             ("Vérifier le schéma", Action::Check),
             ("Nouveau montage", Action::NewDocument),
             ("Ouvrir l'exemple : montage 1", Action::OpenExample),
+            ("Ouvrir un montage (.hpn, .h+p)", Action::Open),
+            ("Enregistrer (Ctrl S)", Action::Save),
+            ("Enregistrer sous…", Action::SaveAs),
+            ("Exporter le schéma en SVG", Action::ExportSvg),
             ("Copier le montage (.hpn)", Action::CopyHpn),
+            ("Démarrer la simulation (Espace)", Action::SimStart),
+            ("Pause de la simulation (Espace)", Action::SimPause),
+            ("Simulation pas à pas", Action::SimStep),
+            ("Arrêter la simulation", Action::SimStop),
         ]
         .map(|(l, a)| (l.to_owned(), a)),
     );
@@ -119,23 +129,83 @@ fn gauge_icon(letter: &'static str, pal: Palette) -> impl FnOnce(&Painter, Rect)
 
 /// Un groupe du ruban : boutons sur une ligne, libellé centré dessous.
 fn group(ui: &mut Ui, pal: &Palette, label: &str, add: impl FnOnce(&mut Ui)) {
+    group_with_menu(ui, pal, label, add, None::<fn(&mut Ui)>);
+}
+
+/// Groupe du ruban. Avec `menu`, le libellé porte une flèche et ouvre un
+/// menu (variantes moins courantes de la famille).
+fn group_with_menu(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    add: impl FnOnce(&mut Ui),
+    menu: Option<impl FnOnce(&mut Ui)>,
+) {
     ui.vertical(|ui| {
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             add(ui);
         });
         let w = row.response.rect.width();
-        ui.allocate_ui_with_layout(vec2(w, 16.0), Layout::top_down(Align::Center), |ui| {
-            group_label(ui, pal, &format!("{label} ⏷"));
+        ui.allocate_ui_with_layout(vec2(w, 18.0), Layout::top_down(Align::Center), |ui| match menu {
+            Some(menu) => {
+                let text = RichText::new(format!("{label} ⏷")).size(12.5).color(pal.text_dim);
+                let button = egui::Button::new(text).frame(false).min_size(vec2(0.0, 16.0));
+                let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, menu);
+                resp.on_hover_text("Autres composants de la famille");
+            }
+            None => group_label(ui, pal, label),
         });
     });
     vertical_rule(ui, pal, 92.0);
 }
 
+/// Composants en bouton dans le ruban ; les autres sont dans le menu de leur
+/// groupe (le ruban garde la largeur d'un écran portable).
+const IN_RIBBON: [ComponentKind; 10] = [
+    ComponentKind::ElectricMotor,
+    ComponentKind::FixedPump,
+    ComponentKind::Valve43,
+    ComponentKind::CheckValve,
+    ComponentKind::ReliefValve,
+    ComponentKind::FlowRestrictor,
+    ComponentKind::DoubleActingCylinder,
+    ComponentKind::Tank,
+    ComponentKind::Filter,
+    ComponentKind::Tee,
+];
+
+/// Ligne de menu : icône du symbole et nom complet.
+fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind) -> egui::Response {
+    let height = 30.0;
+    let width = ui.available_width().max(260.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(5), pal.hover);
+        }
+        let icon = egui::Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(40.0, height - 8.0));
+        paint_symbol_icon(ui.painter(), icon, kind, pal);
+        ui.painter().text(
+            egui::pos2(icon.right() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            kind.label(),
+            egui::FontId::proportional(13.5),
+            pal.text,
+        );
+    }
+    resp
+}
+
 fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<Action>) {
     for family in Family::ALL {
-        group(ui, pal, family.label(), |ui| {
-            for kind in ComponentKind::ALL.iter().filter(|k| k.family() == family) {
+        let kinds: Vec<ComponentKind> = ComponentKind::ALL
+            .into_iter()
+            .filter(|k| k.family() == family)
+            .collect();
+        let mut chosen = None;
+        let buttons = |ui: &mut Ui| {
+            for kind in kinds.iter().filter(|k| IN_RIBBON.contains(k)) {
                 let p = *pal;
                 let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
                     paint_symbol_icon(painter, rect, *kind, &p);
@@ -144,7 +214,19 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<A
                     *action = Some(Action::Insert(*kind));
                 }
             }
+        };
+        let menu = kinds.iter().any(|k| !IN_RIBBON.contains(k)).then_some(|ui: &mut Ui| {
+            for kind in &kinds {
+                if component_menu_item(ui, pal, *kind).clicked() {
+                    chosen = Some(*kind);
+                    ui.close();
+                }
+            }
         });
+        group_with_menu(ui, pal, family.label(), buttons, menu);
+        if let Some(kind) = chosen {
+            *action = Some(Action::Insert(kind));
+        }
     }
     group(ui, pal, "Disposer", |ui| {
         if ribbon_button(ui, pal, "Rotation", selection, glyph_icon("⟳", pal.text))
@@ -152,6 +234,12 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<A
             .clicked()
         {
             *action = Some(Action::Rotate);
+        }
+        if ribbon_button(ui, pal, "Retourner", selection, glyph_icon("⇄", pal.text))
+            .on_hover_text("Retourner gauche-droite (M)")
+            .clicked()
+        {
+            *action = Some(Action::Mirror);
         }
         if ribbon_button(ui, pal, "Supprimer", selection, glyph_icon("🗑", pal.text))
             .on_hover_text("Supprimer le composant (Suppr)")
@@ -162,12 +250,57 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<A
     });
 }
 
-fn simulation_tab(ui: &mut Ui, pal: &Palette, action: &mut Option<Action>) {
-    const SOON: &str = "Le moteur de calcul arrive à l'étape 3 (docs/CADRAGE.md §7)";
+fn simulation_tab(ui: &mut Ui, pal: &Palette, sim: Status, action: &mut Option<Action>) {
     group(ui, pal, "Exécuter", |ui| {
-        for (label, glyph) in [("Démarrer", "▶"), ("Pause", "⏸"), ("Pas à pas", "⏭"), ("Arrêt", "⏹")] {
-            ribbon_button(ui, pal, label, false, glyph_icon(glyph, pal.text_dim)).on_hover_text(SOON);
+        let buttons = [
+            (
+                "Démarrer",
+                "▶",
+                !sim.running,
+                Action::SimStart,
+                "Lancer ou reprendre la simulation (Espace)",
+            ),
+            ("Pause", "⏸", sim.running, Action::SimPause, "Figer le temps (Espace)"),
+            ("Pas à pas", "⏭", !sim.running, Action::SimStep, "Avancer de 0,1 s"),
+            (
+                "Arrêt",
+                "⏹",
+                sim.started,
+                Action::SimStop,
+                "Remettre le circuit au repos",
+            ),
+        ];
+        for (label, glyph, enabled, a, tip) in buttons {
+            let color = if enabled { pal.text } else { pal.text_dim };
+            if ribbon_button(ui, pal, label, enabled, glyph_icon(glyph, color))
+                .on_hover_text(tip)
+                .clicked()
+            {
+                *action = Some(a);
+            }
         }
+    });
+    group(ui, pal, "Temps", |ui| {
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(simulation::format_time(sim.time)).monospace().size(15.0));
+            ui.add_space(4.0);
+            egui::ComboBox::from_id_salt("hp_vitesse")
+                .selected_text(simulation::speed_label(sim.speed))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for (i, s) in simulation::SPEEDS.iter().enumerate() {
+                        if ui
+                            .selectable_label(*s == sim.speed, simulation::speed_label(*s))
+                            .clicked()
+                        {
+                            *action = Some(Action::SimSpeed(i));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Vitesse du temps simulé par rapport au temps réel");
+        });
     });
     group(ui, pal, "Contrôle", |ui| {
         if ribbon_button(ui, pal, "Vérifier\nle schéma", true, glyph_icon("✔", pal.ok))
@@ -216,7 +349,14 @@ fn view_tab(ui: &mut Ui, pal: &Palette, action: &mut Option<Action>) {
 }
 
 /// Carte du ruban : onglets et recherche, puis groupes de l'onglet actif.
-pub fn show(ui: &mut Ui, pal: &Palette, tab: &mut RibbonTab, query: &mut String, selection: bool) -> Option<Action> {
+pub fn show(
+    ui: &mut Ui,
+    pal: &Palette,
+    tab: &mut RibbonTab,
+    query: &mut String,
+    selection: bool,
+    sim: Status,
+) -> Option<Action> {
     let mut action = None;
     // La carte hérite de la disposition horizontale du parent : on empile ici.
     card(pal).show(ui, |ui| {
@@ -266,15 +406,21 @@ pub fn show(ui: &mut Ui, pal: &Palette, tab: &mut RibbonTab, query: &mut String,
                 });
             });
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                match tab {
-                    RibbonTab::Schema => schema_tab(ui, pal, selection, &mut action),
-                    RibbonTab::Simulation => simulation_tab(ui, pal, &mut action),
-                    RibbonTab::Measures => measures_tab(ui, pal),
-                    RibbonTab::View => view_tab(ui, pal, &mut action),
-                }
-            });
+            // Fenêtre étroite (ou panneau d'ELEXIA) : les groupes défilent.
+            egui::ScrollArea::horizontal()
+                .id_salt("hp_ruban_groupes")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        match tab {
+                            RibbonTab::Schema => schema_tab(ui, pal, selection, &mut action),
+                            RibbonTab::Simulation => simulation_tab(ui, pal, sim, &mut action),
+                            RibbonTab::Measures => measures_tab(ui, pal),
+                            RibbonTab::View => view_tab(ui, pal, &mut action),
+                        }
+                    });
+                });
         })
     });
     action

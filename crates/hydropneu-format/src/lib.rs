@@ -1,8 +1,10 @@
 //! Fichiers de circuit d'HYDROPNEU.
 //!
 //! Format `.hpn` : JSON lisible et comparable sous git, avec un en-tête
-//! `module` / `version` comme les fichiers `.elx-*` d'ELEXIA. L'import des
-//! fichiers `.h+p` du logiciel d'origine viendra ici (docs/CADRAGE.md §2.4).
+//! `module` / `version` comme les fichiers `.elx-*` d'ELEXIA. Le module
+//! [`hplus`] importe les montages `.h+p` du logiciel d'origine.
+
+pub mod hplus;
 
 use std::fmt;
 

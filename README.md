@@ -11,18 +11,33 @@ de calcul, couplage avec ELEN et ENER, interface, stack, intégration).
 
 ## État
 
-Étape 1 (squelette) : fenêtre au style SolidCraft (onglets de documents, ruban,
-navigateur, propriétés, schéma), montage 1 du TP dessiné en symboles ISO 1219,
-insertion / déplacement / rotation / suppression / annuler, manœuvre du
-distributeur au clic. **Pas encore de simulation** (étape 3).
+Étapes 1 et 2 : fenêtre au style SolidCraft (onglets de documents, ruban,
+navigateur, propriétés, schéma), symboles ISO 1219 des composants du TP1,
+insertion / déplacement / rotation / retournement / suppression / annuler,
+manœuvre des distributeurs au clic. Ouverture des montages `.hpn` et des
+fichiers Hydro+Pneu `.h+p` (menu, Ctrl O ou glisser-déposer), enregistrement
+`.hpn`, export du schéma en SVG.
+
+Étape 3 : simulation (onglet Simulation ou barre flottante, Espace pour
+démarrer / mettre en pause). Les distributeurs se manœuvrent au clic pendant
+la simulation ; conduites colorées selon la pression, tiges animées, mesures
+(pressions, débits, position et vitesse de tige) dans le panneau Propriétés
+du composant sélectionné. Valeurs du TP1 retrouvées à ±2 %
+(`cargo test -j 4 -p hydropneu-core sim`).
+
+Convertir un montage Hydro+Pneu en image, sans l'interface :
+
+```sh
+cargo run -j 4 -p hydropneu-format --example hplus2svg -- montage.h+p schema.svg
+```
 
 ## Organisation
 
 | Crate | Rôle |
 |---|---|
 | `hydropneu-core` | modèle de circuit, catalogue, calculs de référence, futur solveur (aucune dépendance d'interface) |
-| `hydropneu-symbols` | symboles ISO 1219 en primitives vectorielles |
-| `hydropneu-format` | fichiers `.hpn` (JSON) ; import `.h+p` à venir |
+| `hydropneu-symbols` | symboles ISO 1219 en primitives vectorielles, tracé des conduites, export SVG |
+| `hydropneu-format` | fichiers `.hpn` (JSON) et import des montages Hydro+Pneu `.h+p` |
 | `hydropneu-ui` | thèmes et éléments d'interface au style SolidCraft, sur egui |
 | `hydropneu-app` | application (bureau + web), point d'entrée du module pour ELEXIA |
 | `elexia-cosim` | co-simulation avec ELEN / ENER : ports, trait `CoSimEngine`, orchestrateur |

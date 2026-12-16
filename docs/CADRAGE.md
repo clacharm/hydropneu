@@ -124,20 +124,58 @@ Ces valeurs deviennent des tests automatiques du moteur (section 3.5).
 
 ### 2.4 Import des fichiers Hydro+Pneu (`.h+p`)
 
-Le format est **du texte ASCII** (fins de ligne CRLF), une valeur par ligne,
-en-tête `Hydro+Pneu_v1.1_Copyright_1997_2002`. Premier décodage sur
-`1_circuit de base.h+p` :
+**Fait (16/12/2026)** : les 19 fichiers du TP (11 montages, 8 corrigés)
+s'ouvrent sans perte de conduite ni orifice libre
+(`hydropneu-format/src/hplus.rs`, test `course_files_import_cleanly`).
 
-- ligne 6 : nombre de composants (18 ici, 18 à 24 dans les 11 fichiers) ;
-- puis un enregistrement par composant : **code de type**, drapeau, position
-  `(x,y)` en pixels, orientation, puis les paramètres (valeurs à 3 décimales) ;
-- puis une section de liaisons (composant, orifice, composant, orifice, points
-  de passage).
+Le format est **du texte** (Latin-1, fins de ligne CRLF), une valeur par ligne :
 
-Codes déjà identifiés par recoupement avec le PDF :
+```text
+Hydro+Pneu_v1.1_Copyright_1997_2002
+(4 lignes vides)
+N                                    nombre de composants
+type, 0, (x,y), valeurs…             N enregistrements ; longueur fixée par le type
+L                                    nombre de conduites
+n, n × (x,y), typeA, numA, orificeA, typeB, numB, orificeB
+0, 0
+```
 
-| Code | Composant | Paramètres reconnus |
-|---|---|---|
+- Positions en pixels (import : 4 px par pas de grille).
+- Les deux dernières valeurs d'un enregistrement : angle (degrés, sens
+  trigonométrique) et retournement gauche-droite (appliqué après la rotation).
+- Valeur 0 : numéro du composant (repère `P1`, `VDE2`…), propre à son type ;
+  pour le distributeur, c'est la valeur 3.
+- Moteur et pompe sont liés par juxtaposition, la masse par sa position sur la
+  tige du vérin (pas par son numéro : dans les « pince », la masse 1 charge le
+  vérin 2). L'import reconstruit ces liaisons.
+
+| Code | Composant | Valeurs utiles | Orifices (0, 1, …) |
+|---|---|---|---|
+| 0 | vérin double effet | 2 : Ø piston (cm) ; 4 : Ø tige (cm) ; 5 : course (cm) | fond, tige |
+| 3 | pompe à cylindrée fixe | 1 : cm³/tr ; 4 : ηv % ; 5 : ηm % | refoulement, aspiration |
+| 11 | moteur électrique | 7 : kW ; 8 : tr/min | (arbre) |
+| 12 | moteur thermique | 7 : kW ; 8 : tr/min | (arbre) |
+| 13 | limiteur de pression | 1 : tarage (bar) | entrée, sortie |
+| 16 | clapet de séquence | 3 : pression d'ouverture (bar) | sortie, entrée |
+| 21 | réservoir | — | orifice |
+| 23 | masse | 1 : kg | — |
+| 57 | charge motrice | 1 : kg | — |
+| 34, 35 | manomètre, débitmètre | (non repris : onglet Mesures) | — |
+| 40 | distributeur | 0 : voies ; 1 : positions ; 2 : centre (7 fermé, 10 P→T) ; 4/3 ou 2/2 | 4/3 : P, A, B, T ; 2/2 : P, A |
+| 41 | raccord en T | — | 3 voies |
+| 46 | limiteur de débit unidirectionnel | 1 : section (mm²) | entrée (passage étranglé), sortie |
+| 56 | régulateur de débit | 1 : section (mm²) | entrée, sortie |
+| 58 | filtre | 1 : L/min ; 2 : colmatage % ; 3 : µm | sortie, entrée |
+
+Valeurs encore inconnues (sans effet sur l'import) : pompe valeur 2 (20 ou
+14,4), limiteur de pression valeur 4 (10), masse valeur 6 (course du vérin).
+Un fichier importé s'enregistre au format `.hpn`. Le schéma est recalé sur la
+grille ; nos symboles n'ayant pas la taille des originaux, il reste parfois un
+décrochement d'un pas sous un distributeur. (Lire un format de fichier pour
+l'interopérabilité ne pose pas de problème ; on ne reprend rien du code ni des
+dessins du logiciel d'origine.)
+
+---|---|---|
 | 0 | vérin double effet | 78,540 cm² ; 10 cm ; 65,973 cm² ; 4 cm ; 50 cm |
 | 3 | pompe à cylindrée fixe | 5 cm³/tr ; 20 ; 92 % ; 97 % |
 | 11 | moteur électrique | 3 kW ; 1500 tr/min |
@@ -480,10 +518,24 @@ Réglé le 16/12/2026 :
 1. **Fait (16/12/2026)** — Squelette du workspace Cargo (egui 0.33 comme ELEXIA) : `hydropneu-core`,
    `hydropneu-ui`, `hydropneu-app`, fenêtre au style SolidCraft (onglets, ruban,
    navigateur, zone de schéma vide), bureau + web ; fmt, clippy, tests.
-2. Décodage complet du format `.h+p` sur les 11 fichiers, puis
-   `hydropneu-format` : import et affichage des montages (sans simulation).
-3. `hydropneu-core` : pompe + limiteur + réservoir en régime établi, puis vérin et
-   distributeur en transitoire ; tests du §1.
+2. **Fait (16/12/2026)** — Format `.h+p` décodé sur les 19 fichiers (§2.4) et
+   importé ; composants des montages 2 et 3 au catalogue (moteur thermique,
+   distributeur 2/2, centre P→T, clapet de séquence, limiteur et régulateur
+   de débit, charge motrice) ; retournement des symboles ; ouvrir (.hpn, .h+p,
+   glisser-déposer), enregistrer (.hpn), exporter le schéma en SVG.
+3. **Fait (16/12/2026)** — Moteur `hydropneu-core::sim` : nœuds de pression
+   (conduites + tés), Euler implicite + Newton amorti (jacobien par
+   différences finies, LU dense), pas adaptatif ≤ 2 ms ; lois de tous les
+   composants du catalogue (orifices régularisés, clapets à seuil, balance du
+   régulateur, vérins à deux chambres variables + frottement + butées,
+   cavitation, accumulateur polytropique, moteur hydraulique). Validé sur le
+   §1 à ±2 % (6,9 L/min, 1,464 / 1,743 cm/s, 62,45 bar pour 5 t, débit au
+   limiteur en centre fermé, butée), régulateur insensible à la charge,
+   charge motrice retenue en échappement ; les 19 montages `.h+p` simulés.
+   Interface : ▶ ⏸ ⏭ ⏹ (Espace), vitesse × 0,1 à × 10, conduites colorées
+   selon la pression, tiges animées, mesures dans les propriétés.
+   Constantes non réglables (Cd, sections des clapets, volumes de conduite,
+   frottements) : `sim/laws.rs`.
 4. Éditeur de schéma (poser, relier, paramétrer) et montage 1 jouable.
 5. Limiteur et régulateur de débit (montage 2), vérins en parallèle et
    séquencement (montage 3).

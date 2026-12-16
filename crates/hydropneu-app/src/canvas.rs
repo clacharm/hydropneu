@@ -4,7 +4,7 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, Params, PortDomain};
+use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, PortDomain};
 use hydropneu_symbols::{self as sym, Dynamic, Line, Paint, Prim, V};
 use hydropneu_ui::Palette;
 
@@ -40,25 +40,8 @@ impl Transform {
     }
 }
 
-fn world(c: &Component, local: V) -> V {
-    let [x, y] = sym::rotate(local, c.rotation);
-    [x + c.pos.x as f32, y + c.pos.y as f32]
-}
-
-fn port_world(doc: &Document, comp: ComponentId, port: &str) -> Option<V> {
-    let c = doc.circuit.component(comp)?;
-    Some(world(c, sym::port_offset(c.kind(), port)?))
-}
-
-/// Rectangle englobant d'un composant, en coordonnées du schéma.
-fn world_bounds(c: &Component) -> [f32; 4] {
-    let [x0, y0, x1, y1] = sym::rotated_bounds(c.kind(), c.rotation);
-    let (px, py) = (c.pos.x as f32, c.pos.y as f32);
-    [x0 + px, y0 + py, x1 + px, y1 + py]
-}
-
 fn screen_bounds(c: &Component, tf: &Transform) -> Rect {
-    let [x0, y0, x1, y1] = world_bounds(c);
+    let [x0, y0, x1, y1] = sym::world_bounds(c);
     Rect::from_two_pos(tf.to_screen([x0, y0]), tf.to_screen([x1, y1]))
 }
 
@@ -73,18 +56,8 @@ fn hit(doc: &Document, tf: &Transform, p: Pos2) -> Option<ComponentId> {
         .map(|c| c.id)
 }
 
-/// Tracé d'une conduite : orifice, points de passage, orifice ; coude droit si
-/// aucun point de passage n'est donné.
 fn route(doc: &Document, conn: &Connection) -> Option<Vec<V>> {
-    let a = port_world(doc, conn.a.component, &conn.a.port)?;
-    let b = port_world(doc, conn.b.component, &conn.b.port)?;
-    let mut pts = vec![a];
-    pts.extend(conn.waypoints.iter().map(|w| [w.x as f32, w.y as f32]));
-    if conn.waypoints.is_empty() && (a[0] - b[0]).abs() > 1e-3 && (a[1] - b[1]).abs() > 1e-3 {
-        pts.push([a[0], b[1]]);
-    }
-    pts.push(b);
-    Some(pts)
+    sym::connection_route(&doc.circuit, conn)
 }
 
 fn line_width(line: Line, scale: f32) -> f32 {
@@ -210,6 +183,25 @@ fn paint_grid(painter: &Painter, rect: Rect, tf: &Transform, pal: &Palette) {
     }
 }
 
+/// Couleur d'une conduite à la pression `bar` (échelle `scale`) pendant la
+/// simulation : gris au repos, vers le rouge sous pression, bleu en dépression.
+pub fn pressure_color(bar: f64, scale: f64, pal: &Palette) -> Color32 {
+    const HIGH: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+    const LOW: Color32 = Color32::from_rgb(0x3e, 0x8e, 0xde);
+    let rest = pal.pipe;
+    if bar < -0.05 {
+        lerp(rest, LOW, (-bar as f32).clamp(0.3, 1.0))
+    } else {
+        // Racine : les faibles pressions (retour, gavage) restent visibles.
+        lerp(rest, HIGH, ((bar / scale).clamp(0.0, 1.0) as f32).sqrt())
+    }
+}
+
+fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
 fn paint_connection(painter: &Painter, doc: &Document, conn: &Connection, tf: &Transform, pal: &Palette) {
     let Some(pts) = route(doc, conn) else { return };
     let mechanical = doc
@@ -229,14 +221,32 @@ fn paint_connection(painter: &Painter, doc: &Document, conn: &Connection, tf: &T
         }
     } else {
         let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
+        let (color, width) = match &doc.run {
+            Some(run) => (
+                pressure_color(
+                    run.pressure(&doc.circuit, &conn.a),
+                    crate::simulation::color_scale_bar(&doc.circuit),
+                    pal,
+                ),
+                1.6,
+            ),
+            None => (pal.pipe, 1.0),
+        };
         painter.add(Shape::line(
             screen,
-            Stroke::new(line_width(Line::Normal, tf.scale), pal.pipe),
+            Stroke::new(line_width(Line::Normal, tf.scale) * width, color),
         ));
     }
 }
 
-fn paint_component(painter: &Painter, c: &Component, tf: &Transform, pal: &Palette, state: (bool, bool)) {
+fn paint_component(
+    painter: &Painter,
+    c: &Component,
+    tf: &Transform,
+    pal: &Palette,
+    state: (bool, bool),
+    dynamic: Dynamic,
+) {
     let (selected, hovered) = state;
     let frame = screen_bounds(c, tf).expand((0.6 * tf.scale).max(4.0));
     if selected {
@@ -255,10 +265,10 @@ fn paint_component(painter: &Painter, c: &Component, tf: &Transform, pal: &Palet
             StrokeKind::Middle,
         );
     }
-    let prims = sym::symbol(&c.params, Dynamic::default());
-    paint_prims(painter, &prims, &|v| tf.to_screen(world(c, v)), tf.scale, pal);
+    let prims = sym::symbol(&c.params, dynamic);
+    paint_prims(painter, &prims, &|v| tf.to_screen(sym::to_world(c, v)), tf.scale, pal);
     if c.kind() != ComponentKind::Tee {
-        let [_, y0, x1, _] = world_bounds(c);
+        let [_, y0, x1, _] = sym::world_bounds(c);
         painter.text(
             tf.to_screen([x1 + 0.6, y0]),
             Align2::LEFT_TOP,
@@ -274,7 +284,7 @@ pub fn fit(doc: &mut Document, rect: Rect) {
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     let mut grow = |x0: f32, y0: f32, x1: f32, y1: f32| b = [b[0].min(x0), b[1].min(y0), b[2].max(x1), b[3].max(y1)];
     for c in &doc.circuit.components {
-        let [x0, y0, x1, y1] = world_bounds(c);
+        let [x0, y0, x1, y1] = sym::world_bounds(c);
         grow(x0, y0, x1 + 4.0, y1);
     }
     for w in doc.circuit.connections.iter().flat_map(|c| &c.waypoints) {
@@ -398,10 +408,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         if let (Some(id), Some(p)) = (doc.selection, pointer) {
             let w = tf.to_world(p);
             if let Some(c) = doc.circuit.component_mut(id) {
-                let local = sym::unrotate([w[0] - c.pos.x as f32, w[1] - c.pos.y as f32], c.rotation);
-                if let Params::Valve43ClosedCenter { position } = &mut c.params {
-                    if let Some(cell) = sym::valve43_cell_at(local) {
-                        *position = cell;
+                let local = sym::to_local(c, w);
+                if let Some(cell) = sym::cell_at(c.kind(), local) {
+                    if c.params.set_cell(cell) {
                         doc.dirty = true;
                     }
                 }
@@ -419,7 +428,14 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     }
     for c in &doc.circuit.components {
         let state = (doc.selection == Some(c.id), doc.hovered == Some(c.id));
-        paint_component(&painter, c, &tf, pal, state);
+        let dynamic = Dynamic {
+            extension: doc
+                .run
+                .as_ref()
+                .and_then(|r| r.engine.rod(c.id))
+                .map_or(0.0, |rod| rod.extension as f32),
+        };
+        paint_component(&painter, c, &tf, pal, state, dynamic);
     }
     painter.rect_stroke(
         rect,
@@ -504,9 +520,9 @@ mod tests {
             .circuit
             .components
             .iter()
-            .find(|c| c.kind() == ComponentKind::Valve43ClosedCenter)
+            .find(|c| c.kind() == ComponentKind::Valve43)
             .unwrap();
-        let p = tf.to_screen(world(valve, [6.0, 0.0]));
+        let p = tf.to_screen(sym::to_world(valve, [6.0, 0.0]));
         assert_eq!(hit(&doc, &tf, p), Some(valve.id));
     }
 }

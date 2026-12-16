@@ -1,12 +1,13 @@
 [package]
 name = "hydropneu-format"
-description = "Fichiers de circuit d'HYDROPNEU (.hpn, JSON) ; import .h+p à venir"
+description = "Fichiers de circuit d'HYDROPNEU (.hpn, JSON) et import des montages Hydro+Pneu (.h+p)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 hydropneu-core.workspace = true
+hydropneu-symbols.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

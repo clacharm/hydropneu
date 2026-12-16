@@ -18,7 +18,7 @@ fn g(x: i32, y: i32) -> GridPos {
 pub fn montage1() -> Circuit {
     let mut c = Circuit::new("Montage 1");
     let cylinder = c.add(K::DoubleActingCylinder.default_params(), g(0, -22));
-    let valve = c.add(K::Valve43ClosedCenter.default_params(), g(20, 0));
+    let valve = c.add(K::Valve43.default_params(), g(20, 0));
     let motor = c.add(K::ElectricMotor.default_params(), g(9, 20));
     let pump = c.add(K::FixedPump.default_params(), g(18, 20));
     let tee = c.add(K::Tee.default_params(), g(18, 10));

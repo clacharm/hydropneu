@@ -1,6 +1,7 @@
 //! Catalogue des composants : nature, orifices, paramètres par défaut.
 //!
-//! Version 1 : les composants du montage 1 du TP (docs/CADRAGE.md §1).
+//! Version 1 : les composants des montages du TP1 et de leurs corrigés
+//! (docs/CADRAGE.md §1 et §2.4).
 
 use serde::{Deserialize, Serialize};
 
@@ -8,12 +9,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
     ElectricMotor,
+    ThermalEngine,
     FixedPump,
-    Tank,
-    DoubleActingCylinder,
-    Valve43ClosedCenter,
+    Valve22,
+    Valve32,
+    Valve42,
+    Valve43,
+    CheckValve,
+    PilotCheckValve,
     ReliefValve,
+    SequenceValve,
+    PressureReducingValve,
+    Throttle,
+    FlowRestrictor,
+    FlowRegulator,
+    SingleActingCylinder,
+    DoubleActingCylinder,
+    DoubleRodCylinder,
+    HydraulicMotor,
+    Tank,
     Filter,
+    Accumulator,
     Tee,
 }
 
@@ -22,17 +38,21 @@ pub enum ComponentKind {
 pub enum Family {
     Sources,
     Distribution,
-    Regulation,
+    Blocking,
+    Pressure,
+    Flow,
     Actuators,
     Conditioning,
     Fittings,
 }
 
 impl Family {
-    pub const ALL: [Family; 6] = [
+    pub const ALL: [Family; 8] = [
         Family::Sources,
         Family::Distribution,
-        Family::Regulation,
+        Family::Blocking,
+        Family::Pressure,
+        Family::Flow,
         Family::Actuators,
         Family::Conditioning,
         Family::Fittings,
@@ -42,7 +62,9 @@ impl Family {
         match self {
             Family::Sources => "Sources",
             Family::Distribution => "Distribution",
-            Family::Regulation => "Régulation",
+            Family::Blocking => "Clapets",
+            Family::Pressure => "Pression",
+            Family::Flow => "Débit",
             Family::Actuators => "Actionneurs",
             Family::Conditioning => "Conditionnement",
             Family::Fittings => "Raccords",
@@ -83,33 +105,69 @@ const SHAFT: PortSpec = PortSpec {
 
 const MOTOR_PORTS: &[PortSpec] = &[SHAFT];
 const PUMP_PORTS: &[PortSpec] = &[SHAFT, hyd("in", "aspiration"), hyd("out", "refoulement")];
-const TANK_PORTS: &[PortSpec] = &[hyd("port", "orifice")];
+const ONE_PORT: &[PortSpec] = &[hyd("port", "orifice")];
 const CYLINDER_PORTS: &[PortSpec] = &[hyd("cap", "chambre côté fond"), hyd("rod", "chambre côté tige")];
+const SINGLE_ACTING_PORTS: &[PortSpec] = &[hyd("cap", "chambre côté fond")];
+const DOUBLE_ROD_PORTS: &[PortSpec] = &[hyd("a", "chambre basse"), hyd("b", "chambre haute")];
+const MOTOR_HYD_PORTS: &[PortSpec] = &[hyd("A", "A"), hyd("B", "B")];
 const VALVE43_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("T", "T"), hyd("A", "A"), hyd("B", "B")];
+const VALVE32_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("T", "T"), hyd("A", "A")];
+const VALVE22_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("A", "A")];
 const INLINE_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sortie")];
+const PILOT_CHECK_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sortie"), hyd("X", "pilotage X")];
 const TEE_PORTS: &[PortSpec] = &[hyd("1", "voie 1"), hyd("2", "voie 2"), hyd("3", "voie 3")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 8] = [
+    pub const ALL: [ComponentKind; 23] = [
         ComponentKind::ElectricMotor,
+        ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
-        ComponentKind::Valve43ClosedCenter,
+        ComponentKind::Valve43,
+        ComponentKind::Valve42,
+        ComponentKind::Valve32,
+        ComponentKind::Valve22,
+        ComponentKind::CheckValve,
+        ComponentKind::PilotCheckValve,
         ComponentKind::ReliefValve,
+        ComponentKind::SequenceValve,
+        ComponentKind::PressureReducingValve,
+        ComponentKind::FlowRestrictor,
+        ComponentKind::Throttle,
+        ComponentKind::FlowRegulator,
         ComponentKind::DoubleActingCylinder,
-        ComponentKind::Filter,
+        ComponentKind::SingleActingCylinder,
+        ComponentKind::DoubleRodCylinder,
+        ComponentKind::HydraulicMotor,
         ComponentKind::Tank,
+        ComponentKind::Filter,
+        ComponentKind::Accumulator,
         ComponentKind::Tee,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             ComponentKind::ElectricMotor => "Moteur électrique",
+            ComponentKind::ThermalEngine => "Moteur thermique",
             ComponentKind::FixedPump => "Pompe à cylindrée fixe",
-            ComponentKind::Tank => "Réservoir",
-            ComponentKind::DoubleActingCylinder => "Vérin double effet",
-            ComponentKind::Valve43ClosedCenter => "Distributeur 4/3 centre fermé",
+            ComponentKind::Valve22 => "Distributeur 2/2",
+            ComponentKind::Valve32 => "Distributeur 3/2",
+            ComponentKind::Valve42 => "Distributeur 4/2",
+            ComponentKind::Valve43 => "Distributeur 4/3",
+            ComponentKind::CheckValve => "Clapet anti-retour",
+            ComponentKind::PilotCheckValve => "Clapet anti-retour piloté",
             ComponentKind::ReliefValve => "Limiteur de pression",
+            ComponentKind::SequenceValve => "Clapet de séquence",
+            ComponentKind::PressureReducingValve => "Réducteur de pression",
+            ComponentKind::Throttle => "Étrangleur réglable",
+            ComponentKind::FlowRestrictor => "Limiteur de débit unidirectionnel",
+            ComponentKind::FlowRegulator => "Régulateur de débit à balance de pression",
+            ComponentKind::SingleActingCylinder => "Vérin simple effet à rappel par ressort",
+            ComponentKind::DoubleActingCylinder => "Vérin double effet",
+            ComponentKind::DoubleRodCylinder => "Vérin double effet à double tige",
+            ComponentKind::HydraulicMotor => "Moteur hydraulique",
+            ComponentKind::Tank => "Réservoir",
             ComponentKind::Filter => "Filtre",
+            ComponentKind::Accumulator => "Accumulateur",
             ComponentKind::Tee => "Raccord en T",
         }
     }
@@ -117,13 +175,28 @@ impl ComponentKind {
     /// Libellé court, sur deux lignes au plus, pour le ruban.
     pub fn short_label(self) -> &'static str {
         match self {
-            ComponentKind::ElectricMotor => "Moteur",
+            ComponentKind::ElectricMotor => "Moteur\nélectrique",
+            ComponentKind::ThermalEngine => "Moteur\nthermique",
             ComponentKind::FixedPump => "Pompe",
-            ComponentKind::Tank => "Réservoir",
-            ComponentKind::DoubleActingCylinder => "Vérin\ndouble effet",
-            ComponentKind::Valve43ClosedCenter => "4/3\ncentre fermé",
+            ComponentKind::Valve22 => "Distributeur\n2/2",
+            ComponentKind::Valve32 => "Distributeur\n3/2",
+            ComponentKind::Valve42 => "Distributeur\n4/2",
+            ComponentKind::Valve43 => "Distributeur\n4/3",
+            ComponentKind::CheckValve => "Anti-retour",
+            ComponentKind::PilotCheckValve => "Anti-retour\npiloté",
             ComponentKind::ReliefValve => "Limiteur\nde pression",
+            ComponentKind::SequenceValve => "Clapet de\nséquence",
+            ComponentKind::PressureReducingValve => "Réducteur\nde pression",
+            ComponentKind::Throttle => "Étrangleur",
+            ComponentKind::FlowRestrictor => "Limiteur\nde débit",
+            ComponentKind::FlowRegulator => "Régulateur\nde débit",
+            ComponentKind::SingleActingCylinder => "Vérin\nsimple effet",
+            ComponentKind::DoubleActingCylinder => "Vérin\ndouble effet",
+            ComponentKind::DoubleRodCylinder => "Vérin\ndouble tige",
+            ComponentKind::HydraulicMotor => "Moteur\nhydraulique",
+            ComponentKind::Tank => "Réservoir",
             ComponentKind::Filter => "Filtre",
+            ComponentKind::Accumulator => "Accumulateur",
             ComponentKind::Tee => "Raccord T",
         }
     }
@@ -132,36 +205,67 @@ impl ComponentKind {
     pub fn tag_prefix(self) -> &'static str {
         match self {
             ComponentKind::ElectricMotor => "ME",
+            ComponentKind::ThermalEngine => "MT",
             ComponentKind::FixedPump => "P",
-            ComponentKind::Tank => "R",
-            ComponentKind::DoubleActingCylinder => "VDE",
-            ComponentKind::Valve43ClosedCenter => "DIS",
+            ComponentKind::Valve22 | ComponentKind::Valve32 | ComponentKind::Valve42 | ComponentKind::Valve43 => "DIS",
+            ComponentKind::CheckValve => "CAR",
+            ComponentKind::PilotCheckValve => "CAP",
             ComponentKind::ReliefValve => "LP",
+            ComponentKind::SequenceValve => "SEQ",
+            ComponentKind::PressureReducingValve => "RP",
+            ComponentKind::Throttle => "ET",
+            ComponentKind::FlowRestrictor => "LD",
+            ComponentKind::FlowRegulator => "RD",
+            ComponentKind::SingleActingCylinder => "VSE",
+            ComponentKind::DoubleActingCylinder => "VDE",
+            ComponentKind::DoubleRodCylinder => "VDT",
+            ComponentKind::HydraulicMotor => "MH",
+            ComponentKind::Tank => "R",
             ComponentKind::Filter => "F",
+            ComponentKind::Accumulator => "ACC",
             ComponentKind::Tee => "T",
         }
     }
 
     pub fn family(self) -> Family {
+        use ComponentKind as K;
         match self {
-            ComponentKind::ElectricMotor | ComponentKind::FixedPump => Family::Sources,
-            ComponentKind::Valve43ClosedCenter => Family::Distribution,
-            ComponentKind::ReliefValve => Family::Regulation,
-            ComponentKind::DoubleActingCylinder => Family::Actuators,
-            ComponentKind::Filter | ComponentKind::Tank => Family::Conditioning,
-            ComponentKind::Tee => Family::Fittings,
+            K::ElectricMotor | K::ThermalEngine | K::FixedPump => Family::Sources,
+            K::Valve22 | K::Valve32 | K::Valve42 | K::Valve43 => Family::Distribution,
+            K::CheckValve | K::PilotCheckValve => Family::Blocking,
+            K::ReliefValve | K::SequenceValve | K::PressureReducingValve => Family::Pressure,
+            K::Throttle | K::FlowRestrictor | K::FlowRegulator => Family::Flow,
+            K::SingleActingCylinder | K::DoubleActingCylinder | K::DoubleRodCylinder | K::HydraulicMotor => {
+                Family::Actuators
+            }
+            K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
+            K::Tee => Family::Fittings,
         }
     }
 
     pub fn ports(self) -> &'static [PortSpec] {
+        use ComponentKind as K;
         match self {
-            ComponentKind::ElectricMotor => MOTOR_PORTS,
-            ComponentKind::FixedPump => PUMP_PORTS,
-            ComponentKind::Tank => TANK_PORTS,
-            ComponentKind::DoubleActingCylinder => CYLINDER_PORTS,
-            ComponentKind::Valve43ClosedCenter => VALVE43_PORTS,
-            ComponentKind::ReliefValve | ComponentKind::Filter => INLINE_PORTS,
-            ComponentKind::Tee => TEE_PORTS,
+            K::ElectricMotor | K::ThermalEngine => MOTOR_PORTS,
+            K::FixedPump => PUMP_PORTS,
+            K::Tank | K::Accumulator => ONE_PORT,
+            K::DoubleActingCylinder => CYLINDER_PORTS,
+            K::SingleActingCylinder => SINGLE_ACTING_PORTS,
+            K::DoubleRodCylinder => DOUBLE_ROD_PORTS,
+            K::HydraulicMotor => MOTOR_HYD_PORTS,
+            K::Valve43 | K::Valve42 => VALVE43_PORTS,
+            K::Valve32 => VALVE32_PORTS,
+            K::Valve22 => VALVE22_PORTS,
+            K::PilotCheckValve => PILOT_CHECK_PORTS,
+            K::CheckValve
+            | K::ReliefValve
+            | K::SequenceValve
+            | K::PressureReducingValve
+            | K::Throttle
+            | K::FlowRestrictor
+            | K::FlowRegulator
+            | K::Filter => INLINE_PORTS,
+            K::Tee => TEE_PORTS,
         }
     }
 
@@ -169,37 +273,97 @@ impl ComponentKind {
         self.ports().iter().find(|p| p.id == id)
     }
 
-    /// Paramètres par défaut : ceux du montage 1 du TP.
+    /// Paramètres par défaut : ceux des montages du TP quand ils existent.
     pub fn default_params(self) -> Params {
+        use ComponentKind as K;
         match self {
-            ComponentKind::ElectricMotor => Params::ElectricMotor {
+            K::ElectricMotor => Params::ElectricMotor {
                 rated_power_kw: 3.0,
                 rated_speed_rpm: 1500.0,
             },
-            ComponentKind::FixedPump => Params::FixedPump {
+            K::ThermalEngine => Params::ThermalEngine {
+                rated_power_kw: 15.0,
+                rated_speed_rpm: 2000.0,
+            },
+            K::FixedPump => Params::FixedPump {
                 displacement_cm3: 5.0,
                 volumetric_efficiency_pct: 92.0,
                 mechanical_efficiency_pct: 97.0,
             },
-            ComponentKind::Tank => Params::Tank,
-            ComponentKind::DoubleActingCylinder => Params::DoubleActingCylinder {
+            K::Valve22 => Params::Valve22 {
+                normally_open: false,
+                actuated: false,
+                controls: Controls::two_position(),
+            },
+            K::Valve32 => Params::Valve32 {
+                normally_open: false,
+                actuated: false,
+                controls: Controls::two_position(),
+            },
+            K::Valve42 => Params::Valve42 {
+                actuated: false,
+                controls: Controls::two_position(),
+            },
+            K::Valve43 => Params::Valve43 {
+                center: ValveCenter::Closed,
+                position: ValvePosition::Center,
+                controls: Controls::three_position(),
+            },
+            K::CheckValve => Params::CheckValve {
+                cracking_pressure_bar: 0.5,
+            },
+            K::PilotCheckValve => Params::PilotCheckValve {
+                cracking_pressure_bar: 0.5,
+                pilot_ratio: 3.0,
+            },
+            K::ReliefValve => Params::ReliefValve {
+                cracking_pressure_bar: 100.0,
+            },
+            K::SequenceValve => Params::SequenceValve {
+                opening_pressure_bar: 40.0,
+            },
+            K::PressureReducingValve => Params::PressureReducingValve { set_pressure_bar: 50.0 },
+            K::Throttle => Params::Throttle { section_mm2: 1.0 },
+            K::FlowRestrictor => Params::FlowRestrictor { section_mm2: 1.0 },
+            K::FlowRegulator => Params::FlowRegulator { section_mm2: 1.0 },
+            K::SingleActingCylinder => Params::SingleActingCylinder {
+                piston_diameter_mm: 50.0,
+                rod_diameter_mm: 20.0,
+                stroke_mm: 200.0,
+                spring_force_n: 500.0,
+                load_mass_kg: 0.0,
+            },
+            K::DoubleActingCylinder => Params::DoubleActingCylinder {
+                piston_diameter_mm: 100.0,
+                rod_diameter_mm: 40.0,
+                stroke_mm: 500.0,
+                load_mass_kg: 0.0,
+                driving_load: false,
+                cushioned: false,
+            },
+            K::DoubleRodCylinder => Params::DoubleRodCylinder {
                 piston_diameter_mm: 100.0,
                 rod_diameter_mm: 40.0,
                 stroke_mm: 500.0,
                 load_mass_kg: 0.0,
             },
-            ComponentKind::Valve43ClosedCenter => Params::Valve43ClosedCenter {
-                position: ValvePosition::Center,
+            K::HydraulicMotor => Params::HydraulicMotor {
+                displacement_cm3: 20.0,
+                load_torque_nm: 20.0,
+                volumetric_efficiency_pct: 95.0,
+                mechanical_efficiency_pct: 90.0,
             },
-            ComponentKind::ReliefValve => Params::ReliefValve {
-                cracking_pressure_bar: 100.0,
-            },
-            ComponentKind::Filter => Params::Filter {
+            K::Tank => Params::Tank,
+            K::Filter => Params::Filter {
                 rating_um: 20.0,
                 nominal_flow_lpm: 50.0,
                 clogging_pct: 50.0,
             },
-            ComponentKind::Tee => Params::Tee,
+            K::Accumulator => Params::Accumulator {
+                volume_l: 1.0,
+                precharge_bar: 30.0,
+            },
+            K::Tee => Params::Tee,
         }
     }
 }
@@ -217,11 +381,133 @@ pub enum ValvePosition {
 }
 
 impl ValvePosition {
+    pub const ALL: [ValvePosition; 3] = [ValvePosition::Left, ValvePosition::Center, ValvePosition::Right];
+
     pub fn label(self) -> &'static str {
         match self {
             ValvePosition::Left => "gauche (P→A, B→T)",
-            ValvePosition::Center => "centre (fermé)",
+            ValvePosition::Center => "centre",
             ValvePosition::Right => "droite (P→B, A→T)",
+        }
+    }
+}
+
+/// Case centrale d'un distributeur 4/3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValveCenter {
+    /// Les quatre orifices obturés.
+    #[default]
+    Closed,
+    /// P relié à T, A et B obturés (mise à la bâche de la pompe).
+    Tandem,
+    /// Les quatre orifices reliés.
+    Open,
+    /// A et B reliés à T, P obturé (vérin libre).
+    Float,
+}
+
+impl ValveCenter {
+    pub const ALL: [ValveCenter; 4] = [
+        ValveCenter::Closed,
+        ValveCenter::Tandem,
+        ValveCenter::Open,
+        ValveCenter::Float,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ValveCenter::Closed => "fermé (tous orifices obturés)",
+            ValveCenter::Tandem => "tandem (P→T, A et B obturés)",
+            ValveCenter::Open => "ouvert (P, A, B, T reliés)",
+            ValveCenter::Float => "flottant (A, B → T, P obturé)",
+        }
+    }
+}
+
+/// Commande d'un côté de distributeur (ISO 1219-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    #[default]
+    None,
+    /// Levier : le distributeur reste où on l'a mis (sans ressort).
+    Lever,
+    PushButton,
+    Pedal,
+    /// Galet, actionné par une came ou la tige d'un vérin.
+    Roller,
+    /// Électroaimant, commandé par un signal électrique (ELEN, GRAFCET).
+    Solenoid,
+    /// Pilotage hydraulique.
+    Pilot,
+}
+
+impl Command {
+    pub const ALL: [Command; 7] = [
+        Command::None,
+        Command::Lever,
+        Command::PushButton,
+        Command::Pedal,
+        Command::Roller,
+        Command::Solenoid,
+        Command::Pilot,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Command::None => "aucune",
+            Command::Lever => "levier",
+            Command::PushButton => "bouton-poussoir",
+            Command::Pedal => "pédale",
+            Command::Roller => "galet",
+            Command::Solenoid => "électroaimant",
+            Command::Pilot => "pilotage hydraulique",
+        }
+    }
+}
+
+/// Un côté de distributeur : une commande et, éventuellement, un ressort.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Side {
+    #[serde(default)]
+    pub command: Command,
+    #[serde(default)]
+    pub spring: bool,
+}
+
+/// Commandes des deux côtés. La commande de gauche amène la case de gauche,
+/// celle de droite la case de droite ; un ressort ramène vers sa case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Controls {
+    pub left: Side,
+    pub right: Side,
+}
+
+impl Controls {
+    /// Distributeur à deux positions : levier à gauche, rappel par ressort à droite.
+    pub fn two_position() -> Self {
+        Self {
+            left: Side {
+                command: Command::Lever,
+                spring: false,
+            },
+            right: Side {
+                command: Command::None,
+                spring: true,
+            },
+        }
+    }
+
+    /// Distributeur 4/3 du TP : un levier de chaque côté, sans ressort.
+    pub fn three_position() -> Self {
+        let lever = Side {
+            command: Command::Lever,
+            spring: false,
+        };
+        Self {
+            left: lever,
+            right: lever,
         }
     }
 }
@@ -234,28 +520,114 @@ pub enum Params {
         rated_power_kw: f64,
         rated_speed_rpm: f64,
     },
+    ThermalEngine {
+        rated_power_kw: f64,
+        rated_speed_rpm: f64,
+    },
     FixedPump {
         displacement_cm3: f64,
         volumetric_efficiency_pct: f64,
         mechanical_efficiency_pct: f64,
     },
-    Tank,
+    #[serde(rename = "valve22")]
+    Valve22 {
+        #[serde(default)]
+        normally_open: bool,
+        /// Vrai : case de gauche (actionnée) ; faux : case de droite (repos).
+        #[serde(alias = "open")]
+        actuated: bool,
+        #[serde(default = "Controls::two_position")]
+        controls: Controls,
+    },
+    #[serde(rename = "valve32")]
+    Valve32 {
+        #[serde(default)]
+        normally_open: bool,
+        actuated: bool,
+        #[serde(default = "Controls::two_position")]
+        controls: Controls,
+    },
+    #[serde(rename = "valve42")]
+    Valve42 {
+        actuated: bool,
+        #[serde(default = "Controls::two_position")]
+        controls: Controls,
+    },
+    #[serde(rename = "valve43")]
+    Valve43 {
+        #[serde(default)]
+        center: ValveCenter,
+        position: ValvePosition,
+        #[serde(default = "Controls::three_position")]
+        controls: Controls,
+    },
+    CheckValve {
+        cracking_pressure_bar: f64,
+    },
+    PilotCheckValve {
+        cracking_pressure_bar: f64,
+        /// Rapport des sections pilote / clapet.
+        pilot_ratio: f64,
+    },
+    ReliefValve {
+        cracking_pressure_bar: f64,
+    },
+    SequenceValve {
+        opening_pressure_bar: f64,
+    },
+    PressureReducingValve {
+        set_pressure_bar: f64,
+    },
+    Throttle {
+        section_mm2: f64,
+    },
+    FlowRestrictor {
+        section_mm2: f64,
+    },
+    FlowRegulator {
+        section_mm2: f64,
+    },
+    SingleActingCylinder {
+        piston_diameter_mm: f64,
+        rod_diameter_mm: f64,
+        stroke_mm: f64,
+        /// Effort du ressort de rappel, tige rentrée.
+        spring_force_n: f64,
+        load_mass_kg: f64,
+    },
     DoubleActingCylinder {
         piston_diameter_mm: f64,
         rod_diameter_mm: f64,
         stroke_mm: f64,
         load_mass_kg: f64,
+        /// Charge motrice : elle entraîne la tige au lieu de s'y opposer.
+        #[serde(default)]
+        driving_load: bool,
+        /// Amortisseurs de fin de course.
+        #[serde(default)]
+        cushioned: bool,
     },
-    Valve43ClosedCenter {
-        position: ValvePosition,
+    DoubleRodCylinder {
+        piston_diameter_mm: f64,
+        rod_diameter_mm: f64,
+        stroke_mm: f64,
+        load_mass_kg: f64,
     },
-    ReliefValve {
-        cracking_pressure_bar: f64,
+    HydraulicMotor {
+        displacement_cm3: f64,
+        load_torque_nm: f64,
+        volumetric_efficiency_pct: f64,
+        mechanical_efficiency_pct: f64,
     },
+    Tank,
     Filter {
         rating_um: f64,
         nominal_flow_lpm: f64,
         clogging_pct: f64,
+    },
+    Accumulator {
+        volume_l: f64,
+        precharge_bar: f64,
     },
     Tee,
 }
@@ -281,15 +653,31 @@ fn field<'a>(label: &'static str, unit: &'static str, value: &'a mut f64, min: f
 
 impl Params {
     pub fn kind(&self) -> ComponentKind {
+        use ComponentKind as K;
         match self {
-            Params::ElectricMotor { .. } => ComponentKind::ElectricMotor,
-            Params::FixedPump { .. } => ComponentKind::FixedPump,
-            Params::Tank => ComponentKind::Tank,
-            Params::DoubleActingCylinder { .. } => ComponentKind::DoubleActingCylinder,
-            Params::Valve43ClosedCenter { .. } => ComponentKind::Valve43ClosedCenter,
-            Params::ReliefValve { .. } => ComponentKind::ReliefValve,
-            Params::Filter { .. } => ComponentKind::Filter,
-            Params::Tee => ComponentKind::Tee,
+            Params::ElectricMotor { .. } => K::ElectricMotor,
+            Params::ThermalEngine { .. } => K::ThermalEngine,
+            Params::FixedPump { .. } => K::FixedPump,
+            Params::Valve22 { .. } => K::Valve22,
+            Params::Valve32 { .. } => K::Valve32,
+            Params::Valve42 { .. } => K::Valve42,
+            Params::Valve43 { .. } => K::Valve43,
+            Params::CheckValve { .. } => K::CheckValve,
+            Params::PilotCheckValve { .. } => K::PilotCheckValve,
+            Params::ReliefValve { .. } => K::ReliefValve,
+            Params::SequenceValve { .. } => K::SequenceValve,
+            Params::PressureReducingValve { .. } => K::PressureReducingValve,
+            Params::Throttle { .. } => K::Throttle,
+            Params::FlowRestrictor { .. } => K::FlowRestrictor,
+            Params::FlowRegulator { .. } => K::FlowRegulator,
+            Params::SingleActingCylinder { .. } => K::SingleActingCylinder,
+            Params::DoubleActingCylinder { .. } => K::DoubleActingCylinder,
+            Params::DoubleRodCylinder { .. } => K::DoubleRodCylinder,
+            Params::HydraulicMotor { .. } => K::HydraulicMotor,
+            Params::Tank => K::Tank,
+            Params::Filter { .. } => K::Filter,
+            Params::Accumulator { .. } => K::Accumulator,
+            Params::Tee => K::Tee,
         }
     }
 
@@ -297,6 +685,10 @@ impl Params {
     pub fn fields_mut(&mut self) -> Vec<Field<'_>> {
         match self {
             Params::ElectricMotor {
+                rated_power_kw,
+                rated_speed_rpm,
+            }
+            | Params::ThermalEngine {
                 rated_power_kw,
                 rated_speed_rpm,
             } => vec![
@@ -312,7 +704,52 @@ impl Params {
                 field("Rendement volumétrique", "%", volumetric_efficiency_pct, 50.0, 100.0),
                 field("Rendement mécanique", "%", mechanical_efficiency_pct, 50.0, 100.0),
             ],
+            Params::CheckValve { cracking_pressure_bar } => {
+                vec![field("Pression d'ouverture", "bar", cracking_pressure_bar, 0.0, 50.0)]
+            }
+            Params::PilotCheckValve {
+                cracking_pressure_bar,
+                pilot_ratio,
+            } => vec![
+                field("Pression d'ouverture", "bar", cracking_pressure_bar, 0.0, 50.0),
+                field("Rapport de pilotage", "", pilot_ratio, 1.0, 20.0),
+            ],
+            Params::ReliefValve { cracking_pressure_bar } => {
+                vec![field("Pression d'ouverture", "bar", cracking_pressure_bar, 1.0, 700.0)]
+            }
+            Params::SequenceValve { opening_pressure_bar } => {
+                vec![field("Pression d'ouverture", "bar", opening_pressure_bar, 1.0, 700.0)]
+            }
+            Params::PressureReducingValve { set_pressure_bar } => {
+                vec![field("Pression réduite", "bar", set_pressure_bar, 1.0, 700.0)]
+            }
+            Params::Throttle { section_mm2 } | Params::FlowRestrictor { section_mm2 } => {
+                vec![field("Section d'étranglement", "mm²", section_mm2, 0.01, 100.0)]
+            }
+            Params::FlowRegulator { section_mm2 } => {
+                vec![field("Section de réglage", "mm²", section_mm2, 0.01, 100.0)]
+            }
+            Params::SingleActingCylinder {
+                piston_diameter_mm,
+                rod_diameter_mm,
+                stroke_mm,
+                spring_force_n,
+                load_mass_kg,
+            } => vec![
+                field("Diamètre du piston", "mm", piston_diameter_mm, 10.0, 500.0),
+                field("Diamètre de la tige", "mm", rod_diameter_mm, 5.0, 400.0),
+                field("Course", "mm", stroke_mm, 10.0, 3000.0),
+                field("Effort du ressort", "N", spring_force_n, 0.0, 100_000.0),
+                field("Masse en bout de tige", "kg", load_mass_kg, 0.0, 100_000.0),
+            ],
             Params::DoubleActingCylinder {
+                piston_diameter_mm,
+                rod_diameter_mm,
+                stroke_mm,
+                load_mass_kg,
+                ..
+            }
+            | Params::DoubleRodCylinder {
                 piston_diameter_mm,
                 rod_diameter_mm,
                 stroke_mm,
@@ -321,11 +758,19 @@ impl Params {
                 field("Diamètre du piston", "mm", piston_diameter_mm, 10.0, 500.0),
                 field("Diamètre de la tige", "mm", rod_diameter_mm, 5.0, 400.0),
                 field("Course", "mm", stroke_mm, 10.0, 3000.0),
-                field("Masse en bout de tige", "kg", load_mass_kg, 0.0, 50_000.0),
+                field("Masse en bout de tige", "kg", load_mass_kg, 0.0, 100_000.0),
             ],
-            Params::ReliefValve { cracking_pressure_bar } => {
-                vec![field("Pression d'ouverture", "bar", cracking_pressure_bar, 1.0, 400.0)]
-            }
+            Params::HydraulicMotor {
+                displacement_cm3,
+                load_torque_nm,
+                volumetric_efficiency_pct,
+                mechanical_efficiency_pct,
+            } => vec![
+                field("Cylindrée", "cm³/tr", displacement_cm3, 0.1, 2000.0),
+                field("Couple résistant", "N·m", load_torque_nm, 0.0, 10_000.0),
+                field("Rendement volumétrique", "%", volumetric_efficiency_pct, 50.0, 100.0),
+                field("Rendement mécanique", "%", mechanical_efficiency_pct, 50.0, 100.0),
+            ],
             Params::Filter {
                 rating_um,
                 nominal_flow_lpm,
@@ -335,8 +780,71 @@ impl Params {
                 field("Débit nominal", "L/min", nominal_flow_lpm, 1.0, 1000.0),
                 field("Colmatage", "%", clogging_pct, 0.0, 100.0),
             ],
-            Params::Tank | Params::Tee | Params::Valve43ClosedCenter { .. } => Vec::new(),
+            Params::Accumulator {
+                volume_l,
+                precharge_bar,
+            } => vec![
+                field("Volume", "L", volume_l, 0.1, 100.0),
+                field("Pression de gonflage", "bar", precharge_bar, 1.0, 300.0),
+            ],
+            Params::Tank
+            | Params::Tee
+            | Params::Valve22 { .. }
+            | Params::Valve32 { .. }
+            | Params::Valve42 { .. }
+            | Params::Valve43 { .. } => Vec::new(),
         }
+    }
+
+    /// Commandes d'un distributeur.
+    pub fn controls_mut(&mut self) -> Option<&mut Controls> {
+        match self {
+            Params::Valve22 { controls, .. }
+            | Params::Valve32 { controls, .. }
+            | Params::Valve42 { controls, .. }
+            | Params::Valve43 { controls, .. } => Some(controls),
+            _ => None,
+        }
+    }
+
+    pub fn controls(&self) -> Option<&Controls> {
+        match self {
+            Params::Valve22 { controls, .. }
+            | Params::Valve32 { controls, .. }
+            | Params::Valve42 { controls, .. }
+            | Params::Valve43 { controls, .. } => Some(controls),
+            _ => None,
+        }
+    }
+
+    /// Case active d'un distributeur (0 = la plus à gauche).
+    pub fn active_cell(&self) -> Option<usize> {
+        match self {
+            Params::Valve43 { position, .. } => ValvePosition::ALL.iter().position(|p| p == position),
+            Params::Valve22 { actuated, .. } | Params::Valve32 { actuated, .. } | Params::Valve42 { actuated, .. } => {
+                Some(if *actuated { 0 } else { 1 })
+            }
+            _ => None,
+        }
+    }
+
+    /// Manœuvre un distributeur sur une case. Renvoie vrai si l'état a changé.
+    pub fn set_cell(&mut self, cell: usize) -> bool {
+        let before = self.active_cell();
+        match self {
+            Params::Valve43 { position, .. } => {
+                if let Some(p) = ValvePosition::ALL.get(cell) {
+                    *position = *p;
+                }
+            }
+            Params::Valve22 { actuated, .. } | Params::Valve32 { actuated, .. } | Params::Valve42 { actuated, .. }
+                if cell < 2 =>
+            {
+                *actuated = cell == 0
+            }
+            _ => {}
+        }
+        before != self.active_cell()
     }
 }
 
@@ -376,5 +884,37 @@ mod tests {
                 assert!(*f.value >= f.min && *f.value <= f.max, "{kind:?} {}", f.label);
             }
         }
+    }
+
+    #[test]
+    fn old_valve22_files_still_load() {
+        let p: Params = serde_json::from_str(r#"{"type":"valve22","open":true}"#).unwrap();
+        assert_eq!(
+            p,
+            Params::Valve22 {
+                normally_open: false,
+                actuated: true,
+                controls: Controls::two_position(),
+            }
+        );
+    }
+
+    #[test]
+    fn valves_are_actuated_by_cell() {
+        let mut v = ComponentKind::Valve43.default_params();
+        assert_eq!(v.active_cell(), Some(1));
+        assert!(v.set_cell(2));
+        assert!(!v.set_cell(2));
+        assert!(matches!(
+            v,
+            Params::Valve43 {
+                position: ValvePosition::Right,
+                ..
+            }
+        ));
+        let mut v = ComponentKind::Valve22.default_params();
+        assert!(v.set_cell(0));
+        assert!(matches!(v, Params::Valve22 { actuated: true, .. }));
+        assert!(!ComponentKind::Tank.default_params().set_cell(0));
     }
 }

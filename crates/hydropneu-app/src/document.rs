@@ -44,7 +44,11 @@ pub struct Document {
     pub selection: Option<ComponentId>,
     pub hovered: Option<ComponentId>,
     pub dirty: bool,
+    /// Fichier .hpn d'où vient le document, ou où il a été enregistré.
+    pub path: Option<std::path::PathBuf>,
     pub drag: Drag,
+    /// Simulation en cours (arrêtée : rien).
+    pub run: Option<crate::simulation::Run>,
     undo: Vec<Circuit>,
     redo: Vec<Circuit>,
 }
@@ -59,7 +63,9 @@ impl Document {
             selection: None,
             hovered: None,
             dirty: false,
+            path: None,
             drag: Drag::None,
+            run: None,
             undo: Vec::new(),
             redo: Vec::new(),
         }
