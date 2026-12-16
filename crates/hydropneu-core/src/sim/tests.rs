@@ -226,3 +226,49 @@ fn calculation_settings_take_effect() {
     let p_soft = sim.pressure_bar(&c, &PortRef::new(pump, "out")).unwrap();
     assert!(p_soft > p_default + 1.0, "{p_default} → {p_soft}");
 }
+
+#[test]
+fn instruments_read_without_disturbing_the_circuit() {
+    // Débitmètre entre la pompe et le distributeur, manomètre sur la chambre
+    // côté fond : mêmes vitesses qu'avant, et ils lisent le débit et la pression.
+    let mut c = montage1();
+    let (pump, cyl) = (find(&c, K::FixedPump), find(&c, K::DoubleActingCylinder));
+    let k = c
+        .connections
+        .iter()
+        .position(|k| k.a == PortRef::new(pump, "out") || k.b == PortRef::new(pump, "out"))
+        .unwrap();
+    let other = if c.connections[k].a.component == pump {
+        c.connections[k].b.clone()
+    } else {
+        c.connections[k].a.clone()
+    };
+    let meter = splice(&mut c, PortRef::new(pump, "out"), other, Params::FlowMeter);
+    set_load(&mut c, 5000.0);
+    set_valve(&mut c, ValvePosition::Left);
+    let rod_side = c
+        .connections
+        .iter()
+        .position(|k| k.a == PortRef::new(cyl, "cap") || k.b == PortRef::new(cyl, "cap"))
+        .unwrap();
+    let tee = c
+        .insert_tee(rod_side, crate::circuit::GridPos::new(0, 0), Vec::new(), Vec::new())
+        .unwrap();
+    let gauge = c.add(Params::PressureGauge, crate::circuit::GridPos::new(0, 0));
+    c.connect(PortRef::new(tee, "3"), PortRef::new(gauge, "port"), Vec::new())
+        .unwrap();
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 3.0).unwrap();
+    let q = sim.flow_lpm(&c, &PortRef::new(meter, "in")).unwrap();
+    assert!(within(q, 6.9, 1.0), "débitmètre {q}");
+    let p = sim.pressure_bar(&c, &PortRef::new(gauge, "port")).unwrap();
+    let expected = calc::pressure_to_lift_bar(5000.0, calc::disc_area_cm2(100.0));
+    assert!(within(p, expected, 2.0), "manomètre {p}");
+    let v = sim.rod(cyl).unwrap().velocity_mm_s;
+    assert!(within(
+        v,
+        calc::rod_speed_cm_s(6.9, calc::disc_area_cm2(100.0)) * 10.0,
+        2.0
+    ));
+}

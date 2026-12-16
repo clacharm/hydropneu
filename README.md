@@ -26,7 +26,13 @@ sélectionne (Suppr pour l'effacer).
 démarrer / mettre en pause). Les distributeurs se manœuvrent au clic pendant
 la simulation ; conduites colorées selon la pression, tiges animées, mesures
 (pressions, débits, position et vitesse de tige) dans le panneau Propriétés
-du composant sélectionné. Les grandeurs communes du calcul (huile, coefficient de débit, sections
+du composant sélectionné. Pendant la simulation, survoler une conduite affiche sa pression et son
+débit (avec le sens) ; manomètres et débitmètres (famille Mesure) affichent
+leur valeur à côté du symbole. À l'import d'un `.h+p`, les appareils de
+mesure sont posés sur la conduite la plus proche (T pour un manomètre, en
+ligne pour un débitmètre).
+
+Les grandeurs communes du calcul (huile, coefficient de débit, sections
 internes des clapets, frottements, pas de calcul) se règlent dans
 Simulation → Paramètres du calcul et sont enregistrées avec le montage.
 Valeurs du TP1 retrouvées à ±2 %

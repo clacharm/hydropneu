@@ -566,6 +566,12 @@ impl Simulation {
                 through("in", "out", regulated + laws.orifice(check, dp), flows);
                 0.0
             }
+            Params::FlowMeter => {
+                // Quasi transparent : 0,01 bar sous 10 L/min.
+                const CONDUCTANCE: f64 = 10.0 / 60_000.0 / 1.0e3;
+                through("in", "out", (pr("in") - pr("out")) * CONDUCTANCE, flows);
+                0.0
+            }
             Params::Filter {
                 nominal_flow_lpm,
                 clogging_pct,

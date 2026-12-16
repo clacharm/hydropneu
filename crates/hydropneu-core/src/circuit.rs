@@ -278,6 +278,42 @@ impl Circuit {
         Some(tee)
     }
 
+    /// Coupe la conduite `index` par un composant en ligne (entrée côté `a`,
+    /// sortie côté `b`) posé en `at` avec la rotation donnée.
+    pub fn insert_inline(
+        &mut self,
+        index: usize,
+        params: Params,
+        at: GridPos,
+        rotation: Rotation,
+        before: Vec<GridPos>,
+        after: Vec<GridPos>,
+    ) -> Option<ComponentId> {
+        let kind = params.kind();
+        if kind.port("in").is_none() || kind.port("out").is_none() {
+            return None;
+        }
+        let old = self.connections.get(index)?.clone();
+        if self.port_domain(&old.a).ok()? != PortDomain::Hydraulic {
+            return None;
+        }
+        let id = self.add(params, at);
+        if let Some(c) = self.component_mut(id) {
+            c.rotation = rotation;
+        }
+        self.connections[index] = Connection {
+            a: old.a,
+            b: PortRef::new(id, "in"),
+            waypoints: before,
+        };
+        self.connections.push(Connection {
+            a: PortRef::new(id, "out"),
+            b: old.b,
+            waypoints: after,
+        });
+        Some(id)
+    }
+
     /// Supprime la conduite `index`. Un raccord en T qui ne relie plus que
     /// deux conduites est retiré et ses deux conduites n'en font plus qu'une ;
     /// un T qui ne relie plus rien disparaît.

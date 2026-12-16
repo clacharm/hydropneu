@@ -8,7 +8,7 @@
 pub mod svg;
 
 use hydropneu_core::{
-    Circuit, Command, Component, ComponentKind, Connection, Controls, Params, Rotation, Side, ValveCenter,
+    Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, Rotation, Side, ValveCenter,
     ValvePosition,
 };
 
@@ -556,6 +556,29 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 fill: Some(Paint::Ink),
             });
         }
+        Params::PressureGauge => {
+            // Cadran sur une tige, aiguille en flèche oblique (ISO 1219).
+            out.push(seg([0.0, 2.0], [0.0, 0.2], Line::Normal));
+            out.push(Prim::Circle {
+                c: [0.0, -1.4],
+                r: 1.6,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            arrow([-0.9, -0.4], [0.9, -2.5], Line::Thin, &mut out);
+        }
+        Params::FlowMeter => {
+            // Cadran traversé par la conduite, aiguille en flèche oblique.
+            inline_stubs(1.6, &mut out);
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 1.6,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            out.push(seg([0.0, -1.6], [0.0, 1.6], Line::Thin));
+            arrow([-1.0, 1.0], [1.0, -1.0], Line::Thin, &mut out);
+        }
     }
     if dynamic.valve_shift != 0.0 && !cells(params.kind()).is_empty() {
         out.iter_mut().for_each(|p| translate(p, dynamic.valve_shift));
@@ -677,6 +700,7 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
         (K::HydraulicMotor, "A") => [0.0, -3.0],
         (K::HydraulicMotor, "B") => [0.0, 3.0],
         (K::Tank | K::Accumulator, "port") => [0.0, 0.0],
+        (K::PressureGauge, "port") => [0.0, 2.0],
         (K::DoubleActingCylinder | K::SingleActingCylinder, "cap") => [2.0, 7.0],
         (K::DoubleActingCylinder, "rod") => [2.0, -7.0],
         (K::DoubleRodCylinder, "a") => [2.0, 7.0],
@@ -702,7 +726,8 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::Throttle
             | K::FlowRestrictor
             | K::FlowRegulator
-            | K::Filter,
+            | K::Filter
+            | K::FlowMeter,
             "in",
         ) => [0.0, -3.0],
         (
@@ -714,7 +739,8 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::Throttle
             | K::FlowRestrictor
             | K::FlowRegulator
-            | K::Filter,
+            | K::Filter
+            | K::FlowMeter,
             "out",
         ) => [0.0, 3.0],
         (K::Tee, "1" | "2" | "3") => [0.0, 0.0],
@@ -743,6 +769,8 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::FlowRegulator => [-2.2, -3.0, 4.5, 3.0],
         K::Filter => [-2.0, -3.0, 2.0, 3.0],
         K::Tee => [-0.8, -0.8, 0.8, 0.8],
+        K::PressureGauge => [-1.8, -3.2, 1.8, 2.0],
+        K::FlowMeter => [-1.8, -3.0, 1.8, 3.0],
     }
 }
 
@@ -882,6 +910,81 @@ pub fn rotate(v: V, rotation: Rotation) -> V {
         Rotation::R180 => [-x, -y],
         Rotation::R270 => [y, -x],
     }
+}
+
+/// Rotation qui amène la direction locale `local` sur la direction `world`
+/// (directions unitaires selon les axes).
+pub fn rotation_for(local: V, world: V) -> Rotation {
+    [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270]
+        .into_iter()
+        .find(|r| {
+            let [x, y] = rotate(local, *r);
+            (x - world[0]).abs() < 1e-3 && (y - world[1]).abs() < 1e-3
+        })
+        .unwrap_or(Rotation::R0)
+}
+
+/// Point d'une conduite le plus proche d'un point du schéma.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipePoint {
+    /// Indice de la conduite dans `circuit.connections`.
+    pub index: usize,
+    /// Point de la grille sur la conduite.
+    pub at: GridPos,
+    /// Points de passage de part et d'autre de ce point.
+    pub before: Vec<GridPos>,
+    pub after: Vec<GridPos>,
+    /// Distance du point visé à la conduite (pas de grille).
+    pub distance: f32,
+    /// Direction unitaire du tronçon, de l'extrémité `a` vers `b`.
+    pub direction: V,
+    /// Extrémités du tronçon (coordonnées du schéma).
+    pub segment: [V; 2],
+}
+
+fn grid_of(v: V) -> GridPos {
+    GridPos::new(v[0].round() as i32, v[1].round() as i32)
+}
+
+/// Conduite (de tout domaine) la plus proche de `w`.
+pub fn nearest_pipe_point(circuit: &Circuit, w: V) -> Option<PipePoint> {
+    let mut best: Option<PipePoint> = None;
+    for (index, conn) in circuit.connections.iter().enumerate() {
+        let Some(pts) = connection_route(circuit, conn) else {
+            continue;
+        };
+        for k in 0..pts.len().saturating_sub(1) {
+            let (a, b) = (pts[k], pts[k + 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((w[0] - a[0]) * dx + (w[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let q = [a[0] + dx * t, a[1] + dy * t];
+            let distance = ((w[0] - q[0]).powi(2) + (w[1] - q[1]).powi(2)).sqrt();
+            if best.as_ref().is_some_and(|b| b.distance <= distance) {
+                continue;
+            }
+            // Sur la grille, sans quitter le tronçon (droit, à coordonnée entière).
+            let snapped = [
+                q[0].round().clamp(a[0].min(b[0]).ceil(), a[0].max(b[0]).floor()),
+                q[1].round().clamp(a[1].min(b[1]).ceil(), a[1].max(b[1]).floor()),
+            ];
+            let len = len2.sqrt().max(1e-6);
+            best = Some(PipePoint {
+                index,
+                at: grid_of(snapped),
+                before: pts[1..=k].iter().map(|v| grid_of(*v)).collect(),
+                after: pts[k + 1..pts.len() - 1].iter().map(|v| grid_of(*v)).collect(),
+                distance,
+                direction: [dx / len, dy / len],
+                segment: [a, b],
+            });
+        }
+    }
+    best
 }
 
 /// Rotation inverse de [`rotate`].

@@ -397,6 +397,11 @@ fn kind_label(code: u32) -> &'static str {
 
 /// Convertit un montage Hydro+Pneu. `name` devient le nom du circuit.
 pub fn import(text: &str, name: &str) -> Result<Import, HplusError> {
+    import_with(text, name, true)
+}
+
+/// Comme [`import`] ; `instruments` faux laisse de côté manomètres et débitmètres.
+fn import_with(text: &str, name: &str, instruments: bool) -> Result<Import, HplusError> {
     let (records, links) = parse(text)?;
     let mut notes = Vec::new();
     let mut circuit = Circuit::new(name);
@@ -458,18 +463,6 @@ pub fn import(text: &str, name: &str) -> Result<Import, HplusError> {
         }
     }
 
-    // Appareils de mesure : comptés, pas repris.
-    for code in [code::PRESSURE_GAUGE, code::FLOW_METER] {
-        let n = records.iter().filter(|r| r.code == code).count();
-        if n > 0 {
-            notes.push(format!(
-                "{n} {}{} non repris : les mesures arrivent avec le moteur de calcul.",
-                kind_label(code),
-                if n > 1 { "s" } else { "" }
-            ));
-        }
-    }
-
     // Arbres : chaque moteur entraîne la pompe libre la plus proche.
     for r in records
         .iter()
@@ -517,7 +510,109 @@ pub fn import(text: &str, name: &str) -> Result<Import, HplusError> {
         }
     }
 
+    if instruments {
+        place_instruments(&mut circuit, &records, &mut notes);
+    }
     Ok(Import { circuit, notes })
+}
+
+/// Distance maximale (pas de grille) entre l'étiquette d'un appareil de
+/// mesure et la conduite qu'il mesure.
+const INSTRUMENT_REACH: f32 = 15.0;
+
+/// Manomètres et débitmètres : l'original les attache à une conduite par un
+/// identifiant interne non reproductible ; on prend la conduite hydraulique
+/// la plus proche de l'appareil. Le manomètre y est piqué par un T, le
+/// débitmètre inséré en ligne.
+fn place_instruments(circuit: &mut Circuit, records: &[Record], notes: &mut Vec<String>) {
+    use hydropneu_symbols as sym;
+    let (mut gauges, mut meters) = (0, 0);
+    for r in records
+        .iter()
+        .filter(|r| matches!(r.code, code::PRESSURE_GAUGE | code::FLOW_METER))
+    {
+        let w = [grid(r.pos.0) as f32, grid(r.pos.1) as f32];
+        let near = sym::nearest_pipe_point(circuit, w).filter(|n| {
+            let conn = &circuit.connections[n.index];
+            n.distance <= INSTRUMENT_REACH
+                && circuit
+                    .component(conn.a.component)
+                    .and_then(|c| c.kind().port(&conn.a.port))
+                    .is_some_and(|p| p.domain == hydropneu_core::PortDomain::Hydraulic)
+        });
+        let Some(near) = near else {
+            notes.push(format!(
+                "{} {} sans conduite proche : non repris.",
+                kind_label(r.code),
+                r.number()
+            ));
+            continue;
+        };
+        let d = near.direction;
+        let placed = if r.code == code::PRESSURE_GAUGE {
+            // Piquage perpendiculaire, du côté de l'étiquette d'origine.
+            let at = [near.at.x as f32, near.at.y as f32];
+            let mut n = [-d[1], d[0]];
+            if (w[0] - at[0]) * n[0] + (w[1] - at[1]) * n[1] < 0.0 {
+                n = [-n[0], -n[1]];
+            }
+            let rotation = sym::rotation_for([0.0, -1.0], n);
+            let port = [at[0] + 3.0 * n[0], at[1] + 3.0 * n[1]];
+            let offset = sym::rotate(
+                sym::port_offset(ComponentKind::PressureGauge, "port").unwrap_or([0.0, 2.0]),
+                rotation,
+            );
+            let pos = GridPos::new(
+                (port[0] - offset[0]).round() as i32,
+                (port[1] - offset[1]).round() as i32,
+            );
+            circuit
+                .insert_tee(near.index, near.at, near.before, near.after)
+                .and_then(|tee| {
+                    let gauge = circuit.add(Params::PressureGauge, pos);
+                    if let Some(c) = circuit.component_mut(gauge) {
+                        c.rotation = rotation;
+                    }
+                    circuit
+                        .connect(PortRef::new(tee, "3"), PortRef::new(gauge, "port"), Vec::new())
+                        .ok()?;
+                    gauges += 1;
+                    Some(gauge)
+                })
+        } else {
+            // En ligne, au milieu du tronçon s'il est assez long, entrée côté `a`.
+            let [s0, s1] = near.segment;
+            let len = ((s1[0] - s0[0]).powi(2) + (s1[1] - s0[1]).powi(2)).sqrt();
+            let t = if len >= 6.0 {
+                let along = (near.at.x as f32 - s0[0]) * d[0] + (near.at.y as f32 - s0[1]) * d[1];
+                along.clamp(3.0, len - 3.0)
+            } else {
+                len / 2.0
+            };
+            let center = GridPos::new((s0[0] + d[0] * t).round() as i32, (s0[1] + d[1] * t).round() as i32);
+            let rotation = sym::rotation_for([0.0, -1.0], [-d[0], -d[1]]);
+            let meter = circuit.insert_inline(near.index, Params::FlowMeter, center, rotation, near.before, near.after);
+            if meter.is_some() {
+                meters += 1;
+            }
+            meter
+        };
+        // Même numéro que dans l'original (manomètre n et débitmètre n se font face).
+        if let Some(id) = placed {
+            let prefix = if r.code == code::PRESSURE_GAUGE { "MA" } else { "DB" };
+            let tag = format!("{prefix}{}", r.number());
+            if !circuit.components.iter().any(|c| c.tag == tag) {
+                if let Some(c) = circuit.component_mut(id) {
+                    c.tag = tag;
+                }
+            }
+        }
+    }
+    if gauges + meters > 0 {
+        notes.push(format!(
+            "{gauges} manomètre(s) et {meters} débitmètre(s) placés sur la conduite la plus proche : à vérifier."
+        ));
+    }
 }
 
 /// Réaligne le premier et le dernier point de passage sur l'orifice voisin.
@@ -588,9 +683,13 @@ mod tests {
     fn reads_components_and_parameters() {
         let imp = small();
         let c = &imp.circuit;
-        assert_eq!(c.components.len(), 5, "masse et débitmètre ne sont pas des composants");
+        assert_eq!(
+            c.components.len(),
+            6,
+            "la masse n'est pas un composant, le débitmètre si"
+        );
         let tags: Vec<_> = c.components.iter().map(|c| c.tag.as_str()).collect();
-        assert_eq!(tags, ["ME1", "P1", "R1", "LP1", "VDE3"]);
+        assert_eq!(tags, ["ME1", "P1", "R1", "LP1", "VDE3", "DB1"]);
         let cyl = c.components.iter().find(|c| c.tag == "VDE3").unwrap();
         assert_eq!(
             cyl.params,
@@ -619,7 +718,7 @@ mod tests {
 
     #[test]
     fn rebuilds_links_and_shaft() {
-        let imp = small();
+        let imp = import_with(SMALL, "essai", false).unwrap();
         let c = &imp.circuit;
         assert_eq!(c.connections.len(), 3);
         let id = |tag: &str| c.components.iter().find(|x| x.tag == tag).unwrap().id;
@@ -633,7 +732,29 @@ mod tests {
         // (568,464) est à 1 pas de l'axe de la pompe (x = 141) : recalé dessus,
         // ainsi que le point suivant qui lui était aligné.
         assert_eq!(to_cyl.waypoints, [GridPos::new(141, 116), GridPos::new(141, 75)]);
+    }
+
+    #[test]
+    fn the_flow_meter_is_put_in_line_on_the_nearest_pipe() {
+        let imp = small();
+        let c = &imp.circuit;
         assert!(imp.notes.iter().any(|n| n.contains("1 débitmètre")), "{:?}", imp.notes);
+        let id = |tag: &str| c.components.iter().find(|x| x.tag == tag).unwrap().id;
+        let meter = id("DB1");
+        let into = c.connections.iter().find(|k| k.b == PortRef::new(meter, "in")).unwrap();
+        assert_eq!(into.a, PortRef::new(id("P1"), "out"));
+        let out = c
+            .connections
+            .iter()
+            .find(|k| k.a == PortRef::new(meter, "out"))
+            .unwrap();
+        assert_eq!(out.b, PortRef::new(id("VDE3"), "cap"));
+        // Le débitmètre est posé sur le tracé d'origine (axe de la pompe, x = 141).
+        let ports: Vec<_> = ["in", "out"]
+            .iter()
+            .map(|p| hydropneu_symbols::port_world(c.component(meter).unwrap(), p).unwrap())
+            .collect();
+        assert!(ports.iter().all(|p| (p[0] - 141.0).abs() < 1e-3), "{ports:?}");
     }
 
     #[test]
@@ -707,6 +828,12 @@ mod tests {
                         path.display(),
                         imp.circuit.issues()
                     );
+                    let unplaced: Vec<_> = imp
+                        .notes
+                        .iter()
+                        .filter(|n| n.contains("sans conduite proche"))
+                        .collect();
+                    assert!(unplaced.is_empty(), "{}: {unplaced:?}", path.display());
                     // Distributeurs actionnés (case de gauche) : le moteur doit tenir.
                     let mut circuit = imp.circuit;
                     for c in &mut circuit.components {

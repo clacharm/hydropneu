@@ -31,6 +31,8 @@ pub enum ComponentKind {
     Filter,
     Accumulator,
     Tee,
+    PressureGauge,
+    FlowMeter,
 }
 
 /// Famille d'un composant (groupes du ruban).
@@ -44,10 +46,11 @@ pub enum Family {
     Actuators,
     Conditioning,
     Fittings,
+    Measurement,
 }
 
 impl Family {
-    pub const ALL: [Family; 8] = [
+    pub const ALL: [Family; 9] = [
         Family::Sources,
         Family::Distribution,
         Family::Blocking,
@@ -56,6 +59,7 @@ impl Family {
         Family::Actuators,
         Family::Conditioning,
         Family::Fittings,
+        Family::Measurement,
     ];
 
     pub fn label(self) -> &'static str {
@@ -68,6 +72,7 @@ impl Family {
             Family::Actuators => "Actionneurs",
             Family::Conditioning => "Conditionnement",
             Family::Fittings => "Raccords",
+            Family::Measurement => "Mesure",
         }
     }
 }
@@ -118,7 +123,7 @@ const PILOT_CHECK_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sorti
 const TEE_PORTS: &[PortSpec] = &[hyd("1", "voie 1"), hyd("2", "voie 2"), hyd("3", "voie 3")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 23] = [
+    pub const ALL: [ComponentKind; 25] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -142,6 +147,8 @@ impl ComponentKind {
         ComponentKind::Filter,
         ComponentKind::Accumulator,
         ComponentKind::Tee,
+        ComponentKind::PressureGauge,
+        ComponentKind::FlowMeter,
     ];
 
     pub fn label(self) -> &'static str {
@@ -169,6 +176,8 @@ impl ComponentKind {
             ComponentKind::Filter => "Filtre",
             ComponentKind::Accumulator => "Accumulateur",
             ComponentKind::Tee => "Raccord en T",
+            ComponentKind::PressureGauge => "Manomètre",
+            ComponentKind::FlowMeter => "Débitmètre",
         }
     }
 
@@ -198,6 +207,8 @@ impl ComponentKind {
             ComponentKind::Filter => "Filtre",
             ComponentKind::Accumulator => "Accumulateur",
             ComponentKind::Tee => "Raccord T",
+            ComponentKind::PressureGauge => "Manomètre",
+            ComponentKind::FlowMeter => "Débitmètre",
         }
     }
 
@@ -224,6 +235,8 @@ impl ComponentKind {
             ComponentKind::Filter => "F",
             ComponentKind::Accumulator => "ACC",
             ComponentKind::Tee => "T",
+            ComponentKind::PressureGauge => "MA",
+            ComponentKind::FlowMeter => "DB",
         }
     }
 
@@ -240,6 +253,7 @@ impl ComponentKind {
             }
             K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
             K::Tee => Family::Fittings,
+            K::PressureGauge | K::FlowMeter => Family::Measurement,
         }
     }
 
@@ -248,7 +262,7 @@ impl ComponentKind {
         match self {
             K::ElectricMotor | K::ThermalEngine => MOTOR_PORTS,
             K::FixedPump => PUMP_PORTS,
-            K::Tank | K::Accumulator => ONE_PORT,
+            K::Tank | K::Accumulator | K::PressureGauge => ONE_PORT,
             K::DoubleActingCylinder => CYLINDER_PORTS,
             K::SingleActingCylinder => SINGLE_ACTING_PORTS,
             K::DoubleRodCylinder => DOUBLE_ROD_PORTS,
@@ -264,7 +278,8 @@ impl ComponentKind {
             | K::Throttle
             | K::FlowRestrictor
             | K::FlowRegulator
-            | K::Filter => INLINE_PORTS,
+            | K::Filter
+            | K::FlowMeter => INLINE_PORTS,
             K::Tee => TEE_PORTS,
         }
     }
@@ -364,6 +379,8 @@ impl ComponentKind {
                 precharge_bar: 30.0,
             },
             K::Tee => Params::Tee,
+            K::PressureGauge => Params::PressureGauge,
+            K::FlowMeter => Params::FlowMeter,
         }
     }
 }
@@ -630,6 +647,10 @@ pub enum Params {
         precharge_bar: f64,
     },
     Tee,
+    /// Manomètre : affiche la pression de la conduite où il est piqué.
+    PressureGauge,
+    /// Débitmètre en ligne : affiche le débit qui le traverse (entrée → sortie).
+    FlowMeter,
 }
 
 /// Paramètre numérique modifiable, pour le panneau de propriétés.
@@ -678,6 +699,8 @@ impl Params {
             Params::Filter { .. } => K::Filter,
             Params::Accumulator { .. } => K::Accumulator,
             Params::Tee => K::Tee,
+            Params::PressureGauge => K::PressureGauge,
+            Params::FlowMeter => K::FlowMeter,
         }
     }
 
@@ -789,6 +812,8 @@ impl Params {
             ],
             Params::Tank
             | Params::Tee
+            | Params::PressureGauge
+            | Params::FlowMeter
             | Params::Valve22 { .. }
             | Params::Valve32 { .. }
             | Params::Valve42 { .. }

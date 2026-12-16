@@ -166,7 +166,8 @@ fn group_with_menu(
 
 /// Composants en bouton dans le ruban ; les autres sont dans le menu de leur
 /// groupe (le ruban garde la largeur d'un écran portable).
-const IN_RIBBON: [ComponentKind; 10] = [
+// Le raccord en T n'y est pas : il se pose en piquant une conduite.
+const IN_RIBBON: [ComponentKind; 11] = [
     ComponentKind::ElectricMotor,
     ComponentKind::FixedPump,
     ComponentKind::Valve43,
@@ -176,7 +177,8 @@ const IN_RIBBON: [ComponentKind; 10] = [
     ComponentKind::DoubleActingCylinder,
     ComponentKind::Tank,
     ComponentKind::Filter,
-    ComponentKind::Tee,
+    ComponentKind::PressureGauge,
+    ComponentKind::FlowMeter,
 ];
 
 /// Ligne de menu : icône du symbole et nom complet.

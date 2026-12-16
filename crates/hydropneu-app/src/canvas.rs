@@ -247,53 +247,26 @@ pub struct PipeHit {
     pub hydraulic: bool,
 }
 
-fn grid(v: V) -> GridPos {
-    GridPos::new(v[0].round() as i32, v[1].round() as i32)
-}
-
 /// Conduite sous un point de l'écran.
 fn pipe_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<PipeHit> {
     let reach = (0.4 * tf.scale).max(5.0);
-    let w = tf.to_world(p);
-    let mut best: Option<(f32, PipeHit)> = None;
-    for (index, conn) in doc.circuit.connections.iter().enumerate() {
-        let Some(pts) = route(doc, conn) else { continue };
-        for k in 0..pts.len().saturating_sub(1) {
-            let (a, b) = (pts[k], pts[k + 1]);
-            let d = vec2(b[0] - a[0], b[1] - a[1]);
-            let len2 = d.length_sq();
-            let t = if len2 > 0.0 {
-                ((w[0] - a[0]) * d.x + (w[1] - a[1]) * d.y) / len2
-            } else {
-                0.0
-            };
-            let t = t.clamp(0.0, 1.0);
-            let q = [a[0] + d.x * t, a[1] + d.y * t];
-            let dist = tf.to_screen(q).distance(p);
-            if dist > reach || best.as_ref().is_some_and(|b| b.0 <= dist) {
-                continue;
-            }
-            // Sur la grille, sans quitter le segment (droit, donc à coordonnée entière).
-            let snapped = [
-                q[0].round().clamp(a[0].min(b[0]).ceil(), a[0].max(b[0]).floor()),
-                q[1].round().clamp(a[1].min(b[1]).ceil(), a[1].max(b[1]).floor()),
-            ];
-            let hydraulic = doc
-                .circuit
-                .component(conn.a.component)
-                .and_then(|c| c.kind().port(&conn.a.port))
-                .is_some_and(|s| s.domain == PortDomain::Hydraulic);
-            let hit = PipeHit {
-                index,
-                at: grid(snapped),
-                before: pts[1..=k].iter().map(|v| grid(*v)).collect(),
-                after: pts[k + 1..pts.len() - 1].iter().map(|v| grid(*v)).collect(),
-                hydraulic,
-            };
-            best = Some((dist, hit));
-        }
+    let near = sym::nearest_pipe_point(&doc.circuit, tf.to_world(p))?;
+    if near.distance * tf.scale > reach {
+        return None;
     }
-    best.map(|(_, h)| h)
+    let conn = &doc.circuit.connections[near.index];
+    let hydraulic = doc
+        .circuit
+        .component(conn.a.component)
+        .and_then(|c| c.kind().port(&conn.a.port))
+        .is_some_and(|s| s.domain == PortDomain::Hydraulic);
+    Some(PipeHit {
+        index: near.index,
+        at: near.at,
+        before: near.before,
+        after: near.after,
+        hydraulic,
+    })
 }
 
 /// Fin d'un tracé de conduite au point `end` de l'écran.
@@ -353,6 +326,117 @@ fn finish_wire(doc: &mut Document, tf: &Transform, from: WireStart, end: Pos2) {
             doc.circuit = before;
             doc.message = Some(format!("Conduite non tracée : {e}."));
         }
+    }
+}
+
+/// Pression et débit d'une conduite, dans une bulle sous le curseur.
+fn pipe_bubble(
+    ctx: &egui::Context,
+    pal: &Palette,
+    doc: &Document,
+    run: &crate::simulation::Run,
+    index: usize,
+    at: Pos2,
+) {
+    use crate::simulation::{color_scale_bar, fr, PressureClass};
+    let Some(conn) = doc.circuit.connections.get(index) else {
+        return;
+    };
+    let bar = run.pressure(&doc.circuit, &conn.a);
+    // Débit entrant dans le composant `a` : la conduite coule de b vers a.
+    let q_into_a = run.engine.flow_lpm(&doc.circuit, &conn.a).unwrap_or(0.0);
+    let tag = |r: &PortRef| doc.circuit.component(r.component).map_or("?", |c| c.tag.as_str());
+    let direction = if q_into_a.abs() < 0.005 {
+        String::new()
+    } else if q_into_a > 0.0 {
+        format!("  {} → {}", tag(&conn.b), tag(&conn.a))
+    } else {
+        format!("  {} → {}", tag(&conn.a), tag(&conn.b))
+    };
+    let class = PressureClass::of(bar, color_scale_bar(&doc.circuit));
+    egui::Area::new(egui::Id::new("hp_bulle_conduite"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(at + vec2(16.0, 18.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(pal.panel)
+                .stroke(Stroke::new(1.0_f32, class.color()))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    egui::Grid::new("hp_bulle_grille")
+                        .num_columns(2)
+                        .spacing([10.0, 2.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Pression").color(pal.text_dim));
+                            ui.label(
+                                egui::RichText::new(format!("{} bar", fr(bar, 2)))
+                                    .monospace()
+                                    .color(class.color()),
+                            );
+                            ui.end_row();
+                            ui.label(egui::RichText::new("Débit").color(pal.text_dim));
+                            ui.label(
+                                egui::RichText::new(format!("{} L/min{direction}", fr(q_into_a.abs(), 2))).monospace(),
+                            );
+                            ui.end_row();
+                        });
+                    ui.label(egui::RichText::new(class.label()).size(11.5).color(pal.text_dim));
+                });
+        });
+}
+
+/// Petite étiquette de valeur (fond, bord, texte à chasse fixe).
+fn value_badge(painter: &Painter, at: Pos2, align: Align2, text: &str, pal: &Palette, accent: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(12.0), pal.text);
+    let size = galley.size() + vec2(10.0, 4.0);
+    let rect = align.anchor_size(at, size);
+    painter.rect(
+        rect,
+        CornerRadius::same(4),
+        pal.panel,
+        Stroke::new(1.0_f32, accent),
+        StrokeKind::Inside,
+    );
+    painter.galley(rect.min + vec2(5.0, 2.0), galley, pal.text);
+}
+
+/// Valeur lue par chaque manomètre et débitmètre pendant la simulation.
+fn paint_instrument_values(
+    painter: &Painter,
+    doc: &Document,
+    run: &crate::simulation::Run,
+    tf: &Transform,
+    pal: &Palette,
+) {
+    use crate::simulation::{color_scale_bar, fr, PressureClass};
+    let scale = color_scale_bar(&doc.circuit);
+    for c in &doc.circuit.components {
+        let (text, accent) = match c.kind() {
+            ComponentKind::PressureGauge => {
+                let bar = run.pressure(&doc.circuit, &PortRef::new(c.id, "port"));
+                (format!("{} bar", fr(bar, 1)), PressureClass::of(bar, scale).color())
+            }
+            ComponentKind::FlowMeter => {
+                let q = run
+                    .engine
+                    .flow_lpm(&doc.circuit, &PortRef::new(c.id, "in"))
+                    .unwrap_or(0.0);
+                (format!("{} L/min", fr(q, 2)), pal.accent)
+            }
+            _ => continue,
+        };
+        // À droite du symbole, sous le repère (écrit en haut à droite).
+        let r = shown_bounds(doc, c, tf);
+        value_badge(
+            painter,
+            r.right_bottom() + vec2(6.0, 0.0),
+            Align2::LEFT_BOTTOM,
+            &text,
+            pal,
+            accent,
+        );
     }
 }
 
@@ -685,7 +769,11 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     for (i, conn) in doc.circuit.connections.iter().enumerate() {
         let highlight = if doc.pipe == Some(i) {
             Some(pal.accent)
-        } else if hover_pipe.as_ref().is_some_and(|h| h.index == i) && matches!(doc.drag, Drag::None) {
+        } else if hover_pipe.as_ref().is_some_and(|h| h.index == i)
+            && matches!(doc.drag, Drag::None)
+            && doc.run.is_none()
+        {
+            // En simulation, la conduite survolée garde sa couleur de pression (bulle à la place).
             Some(pal.accent.gamma_multiply(0.6))
         } else {
             None
@@ -704,6 +792,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         };
         paint_component(&painter, c, &tf, pal, state, dynamic, shown_bounds(doc, c, &tf));
     }
+    if let Some(run) = &doc.run {
+        paint_instrument_values(&painter, doc, run, &tf, pal);
+    }
     paint_free_ports(&painter, doc, &tf, pal, hover_port.as_ref().map(|(p, _)| p));
     if let Drag::Wire { from, to } = &doc.drag {
         paint_wire_preview(&painter, doc, &tf, pal, from, *to);
@@ -714,6 +805,12 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         Stroke::new(1.0_f32, pal.border),
         StrokeKind::Inside,
     );
+
+    if let (Some(run), Some(hit), Some(pointer), Drag::None) = (&doc.run, &hover_pipe, resp.hover_pos(), &doc.drag) {
+        if hit.hydraulic {
+            pipe_bubble(ui.ctx(), pal, doc, run, hit.index, pointer);
+        }
+    }
 
     match doc.drag {
         Drag::Pan => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),

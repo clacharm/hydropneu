@@ -552,4 +552,11 @@ Réglé le 16/12/2026 :
    (effet multiplicateur : ≈ 178 bar côté tige pour 100 bar au fond),
    régulateur (vitesse indépendante de 0 à 6000 kg). Outil
    `cargo run -p hydropneu-format --example simulate -- montage.h+p 30`.
+   Appareils de mesure (16/12/2026) : manomètre (piqué par un T) et
+   débitmètre (en ligne, 0,01 bar sous 10 L/min) au catalogue, valeur affichée
+   en simulation ; bulle pression / débit au survol d'une conduite. Import
+   `.h+p` : l'original rattache l'appareil à une conduite par un identifiant
+   interne non reproductible (deux nombres qui changent d'un fichier à l'autre
+   pour un même dessin) ; on prend la conduite hydraulique la plus proche de
+   l'étiquette (≤ 15 pas), manomètre n et débitmètre n gardent leur numéro.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).
