@@ -160,7 +160,7 @@ n, n × (x,y), typeA, numA, orificeA, typeB, numB, orificeB
 | 21 | réservoir | — | orifice |
 | 23 | masse | 1 : kg | — |
 | 57 | charge motrice | 1 : kg | — |
-| 34, 35 | manomètre, débitmètre | (non repris : onglet Mesures) | — |
+| 34, 35 | manomètre, débitmètre | posé sur la conduite la plus proche (§7, étape 5) | — |
 | 40 | distributeur | 0 : voies ; 1 : positions ; 2 : centre (7 fermé, 10 P→T) ; 4/3 ou 2/2 | 4/3 : P, A, B, T ; 2/2 : P, A |
 | 41 | raccord en T | — | 3 voies |
 | 46 | limiteur de débit unidirectionnel | 1 : section (mm²) | entrée (passage étranglé), sortie |
@@ -559,4 +559,16 @@ Réglé le 16/12/2026 :
    interne non reproductible (deux nombres qui changent d'un fichier à l'autre
    pour un même dessin) ; on prend la conduite hydraulique la plus proche de
    l'étiquette (≤ 15 pas), manomètre n et débitmètre n gardent leur numéro.
+   Courbes (16/12/2026) : onglet Mesures. Chaque manomètre, débitmètre,
+   vérin (position et vitesse de tige) et moteur hydraulique est relevé tous
+   les 10 ms de temps simulé, indépendamment de la cadence d'affichage (au-delà
+   de 30 000 échantillons, un sur deux est retiré et la période doublée).
+   Panneau sous le schéma, ouvert en entrant dans l'onglet : une bande par
+   unité sur un axe du temps commun, une case par voie, durée affichée (tout,
+   30 s, 10 s), curseur de lecture au survol qui donne toutes les valeurs au
+   même instant. Les mesures restent après ⏹ jusqu'au départ suivant. Export
+   CSV pour les comptes rendus : toutes les voies, « ; » et virgule décimale,
+   BOM UTF-8 (tableur français). Le panneau est propre à HYDROPNEU : rien
+   d'équivalent dans `common-*` (l'oscilloscope vise les signaux périodiques,
+   le chronogramme les états logiques).
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

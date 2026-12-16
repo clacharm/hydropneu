@@ -6,9 +6,11 @@
 //! autonome (`src/main.rs`) fait de même par `eframe::App`.
 
 mod canvas;
+mod curves;
 mod document;
 mod files;
 mod navigator;
+mod recording;
 mod ribbon;
 mod settings_window;
 mod simulation;
@@ -51,6 +53,10 @@ pub enum Action {
     SimSpeed(usize),
     /// Ouvrir ou fermer la fenêtre des paramètres du calcul.
     CalcSettings,
+    /// Afficher ou masquer le panneau des courbes.
+    ToggleCurves,
+    /// Exporter les mesures enregistrées en CSV.
+    ExportCsv,
 }
 
 /// Compte rendu d'un import Hydro+Pneu, affiché jusqu'à fermeture.
@@ -74,6 +80,8 @@ pub struct HydroPneuApp {
     speed: f64,
     /// Fenêtre « Paramètres du calcul » ouverte.
     settings_open: bool,
+    /// Panneau des courbes affiché sous le schéma.
+    curves_open: bool,
     /// Installer les polices Plex (exécutable autonome) ; faux dans ELEXIA,
     /// dont le lanceur garde ses polices.
     own_fonts: bool,
@@ -100,6 +108,7 @@ impl HydroPneuApp {
             report: None,
             speed: 1.0,
             settings_open: false,
+            curves_open: false,
             own_fonts: true,
         }
     }
@@ -151,12 +160,19 @@ impl HydroPneuApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     workspace_card(ui, &pal);
-                    let selection = self
-                        .docs
-                        .get(self.active)
-                        .is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
-                    if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection, sim) {
+                    let doc = self.docs.get(self.active);
+                    let selection = doc.is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
+                    let measures = ribbon::MeasuresState {
+                        curves_open: self.curves_open,
+                        recorded: doc.and_then(Document::recording).is_some_and(|r| !r.is_empty()),
+                    };
+                    let before = self.tab;
+                    if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection, sim, measures) {
                         actions.push(a);
+                    }
+                    // L'onglet Mesures montre les courbes.
+                    if self.tab == RibbonTab::Measures && before != RibbonTab::Measures {
+                        self.curves_open = true;
                     }
                 });
             });
@@ -185,6 +201,31 @@ impl HydroPneuApp {
                     }
                 }
             });
+
+        if self.curves_open {
+            egui::TopBottomPanel::bottom("hp_courbes")
+                .resizable(true)
+                .default_height(330.0)
+                .height_range(170.0..=720.0)
+                .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin {
+                    left: 4,
+                    right: 8,
+                    top: 0,
+                    bottom: 8,
+                }))
+                .show(ctx, |ui| {
+                    card(&pal).show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        let doc = self.docs.get_mut(self.active);
+                        let running = sim.running;
+                        match curves::show(ui, &pal, doc.and_then(Document::recording_mut), running) {
+                            Some(curves::PanelAction::Close) => actions.push(Action::ToggleCurves),
+                            Some(curves::PanelAction::ExportCsv) => actions.push(Action::ExportCsv),
+                            None => {}
+                        }
+                    });
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin {
@@ -344,6 +385,26 @@ impl HydroPneuApp {
         }
     }
 
+    fn export_csv(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let Some(rec) = doc.recording().filter(|r| !r.is_empty()) else {
+            self.status = "Aucune mesure à exporter : démarrer d'abord la simulation.".to_owned();
+            return;
+        };
+        let file_name = format!("{} - mesures.csv", doc.circuit.name);
+        match files::save(None, &file_name, ("Tableau CSV", "csv"), rec.to_csv().as_bytes()) {
+            Ok(Some(path)) => {
+                self.status = format!(
+                    "Mesures exportées ({} échantillons) : {}",
+                    rec.times.len(),
+                    path.display()
+                );
+            }
+            Ok(None) => {}
+            Err(e) => self.status = e,
+        }
+    }
+
     fn sim_status(&self) -> simulation::Status {
         self.docs.get(self.active).and_then(|d| d.run.as_ref()).map_or(
             simulation::Status {
@@ -365,7 +426,7 @@ impl HydroPneuApp {
             return;
         }
         if let Err(e) = run.tick(&doc.circuit, frame_s) {
-            doc.run = None;
+            doc.stop_run();
             self.status = format!("Simulation arrêtée : {e}");
             return;
         }
@@ -389,6 +450,7 @@ impl HydroPneuApp {
                         return;
                     }
                     doc.run = Some(simulation::Run::new(&doc.circuit, speed));
+                    doc.last_recording = None;
                     self.status =
                         "Simulation en cours : cliquer les cases des distributeurs pour les manœuvrer.".to_owned();
                 }
@@ -401,18 +463,21 @@ impl HydroPneuApp {
             Action::SimStep => {
                 if doc.run.is_none() {
                     doc.run = Some(simulation::Run::new(&doc.circuit, speed));
+                    doc.last_recording = None;
                 }
                 if let Some(run) = doc.run.as_mut() {
                     run.running = false;
-                    if let Err(e) = run.engine.advance(&doc.circuit, simulation::STEP_S) {
-                        doc.run = None;
+                    if let Err(e) = run.advance(&doc.circuit, simulation::STEP_S) {
+                        doc.stop_run();
                         self.status = format!("Simulation arrêtée : {e}");
                     }
                 }
             }
             Action::SimStop => {
-                doc.run = None;
-                self.status = "Simulation arrêtée, circuit remis au repos.".to_owned();
+                doc.stop_run();
+                self.status =
+                    "Simulation arrêtée, circuit remis au repos ; ses mesures restent dans les courbes (onglet Mesures)."
+                        .to_owned();
             }
             Action::SimSpeed(i) => {
                 self.speed = simulation::SPEEDS.get(i).copied().unwrap_or(1.0);
@@ -510,6 +575,14 @@ impl HydroPneuApp {
                 self.settings_open = !self.settings_open;
                 return;
             }
+            Action::ToggleCurves => {
+                self.curves_open = !self.curves_open;
+                return;
+            }
+            Action::ExportCsv => {
+                self.export_csv();
+                return;
+            }
             _ => {}
         }
         let Some(doc) = self.docs.get_mut(self.active) else {
@@ -594,7 +667,9 @@ impl HydroPneuApp {
             | Action::SimStep
             | Action::SimStop
             | Action::SimSpeed(_)
-            | Action::CalcSettings => {}
+            | Action::CalcSettings
+            | Action::ToggleCurves
+            | Action::ExportCsv => {}
         }
     }
 
@@ -880,6 +955,83 @@ mod tests {
         assert!(!app.sim_status().started);
     }
 
+    /// Démarre le montage 1 (avec un manomètre), sort la tige pendant
+    /// `seconds` secondes simulées.
+    fn running_app(seconds: f64) -> HydroPneuApp {
+        use hydropneu_core::{Params, ValvePosition};
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.docs[0] = Document::new(crate::recording::tests::with_gauge());
+        app.run(Action::SimStart, &ctx);
+        let doc = &mut app.docs[0];
+        if let Some(Params::Valve43 { position, .. }) = doc
+            .circuit
+            .components
+            .iter_mut()
+            .find(|c| c.kind() == ComponentKind::Valve43)
+            .map(|c| &mut c.params)
+        {
+            *position = ValvePosition::Left;
+        }
+        let run = doc.run.as_mut().unwrap();
+        run.advance(&doc.circuit, seconds).unwrap();
+        app
+    }
+
+    #[test]
+    fn curves_follow_the_simulation_and_survive_stop() {
+        let ctx = egui::Context::default();
+        let mut app = running_app(1.0);
+        let n = app.docs[0].recording().unwrap().times.len();
+        assert_eq!(n, 101);
+        // L'onglet Mesures ouvre le panneau ; il se dessine en marche.
+        app.tab = RibbonTab::Measures;
+        app.curves_open = true;
+        run_frame(&mut app, &ctx);
+        let n = app.docs[0].recording().unwrap().times.len();
+        assert!(n > 101, "l'image a fait avancer la simulation");
+        app.run(Action::SimStop, &ctx);
+        assert!(!app.sim_status().started);
+        let kept = app.docs[0].recording().expect("mesures gardées après l'arrêt");
+        assert_eq!(kept.times.len(), n);
+        run_frame(&mut app, &ctx);
+        // Un nouveau départ repart de zéro.
+        app.run(Action::SimStart, &ctx);
+        assert_eq!(app.docs[0].recording().unwrap().times.len(), 1);
+        assert!(app.docs[0].last_recording.is_none());
+        app.run(Action::ToggleCurves, &ctx);
+        assert!(!app.curves_open);
+    }
+
+    /// Image de l'interface en SVG, pour la contrôler à l'œil
+    /// (`HYDROPNEU_SNAPSHOT=/chemin/vue.svg cargo test -p hydropneu-app snapshot -- --ignored`,
+    /// puis rsvg-convert). Courbes après 3 s de sortie de tige, curseur posé.
+    #[test]
+    #[ignore = "contrôle visuel à la demande"]
+    fn snapshot() {
+        let path = std::env::var("HYDROPNEU_SNAPSHOT").expect("HYDROPNEU_SNAPSHOT");
+        let ctx = egui::Context::default();
+        let mut app = running_app(3.0);
+        if std::env::var("HYDROPNEU_THEME").as_deref() == Ok("light") {
+            app.theme = ThemeKind::Light;
+        }
+        app.docs[0].run.as_mut().unwrap().running = false;
+        app.tab = RibbonTab::Measures;
+        app.curves_open = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0));
+        let mut out = None;
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(egui::pos2(900.0, 760.0))],
+                ..Default::default()
+            };
+            out = Some(ctx.run(input, |ctx| app.show(ctx)));
+        }
+        let svg = snapshot_svg::render(&out.unwrap().shapes, screen, app.palette().app_bar);
+        std::fs::write(path, svg).unwrap();
+    }
+
     #[test]
     fn calculation_settings_window_opens_and_draws() {
         let ctx = egui::Context::default();
@@ -1014,13 +1166,145 @@ mod tests {
     }
 }
 
+/// Conversion des formes d'une image egui en SVG (contrôle visuel en test).
+#[cfg(test)]
+mod snapshot_svg {
+    use egui::epaint::{ClippedShape, ColorMode, Shape};
+    use egui::{Color32, Rect};
+    use std::fmt::Write;
+
+    fn color(c: Color32) -> String {
+        if c.a() == 0 {
+            return "none".to_owned();
+        }
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        format!("rgba({r},{g},{b},{:.3})", f32::from(a) / 255.0)
+    }
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+
+    fn shape(out: &mut String, s: &Shape) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| shape(out, s)),
+            Shape::LineSegment { points, stroke } => {
+                let _ = write!(
+                    out,
+                    r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{}" stroke-width="{}"/>"#,
+                    points[0].x,
+                    points[0].y,
+                    points[1].x,
+                    points[1].y,
+                    color(stroke.color),
+                    stroke.width
+                );
+            }
+            Shape::Path(p) => {
+                let pts: Vec<String> = p.points.iter().map(|q| format!("{},{}", q.x, q.y)).collect();
+                let stroke = match p.stroke.color {
+                    ColorMode::Solid(c) => color(c),
+                    ColorMode::UV(_) => "none".to_owned(),
+                };
+                let tag = if p.closed { "polygon" } else { "polyline" };
+                let _ = write!(
+                    out,
+                    r#"<{tag} points="{}" fill="{}" stroke="{stroke}" stroke-width="{}" stroke-linejoin="round"/>"#,
+                    pts.join(" "),
+                    if p.closed { color(p.fill) } else { "none".to_owned() },
+                    p.stroke.width
+                );
+            }
+            Shape::Rect(r) => {
+                let _ = write!(
+                    out,
+                    r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{}" stroke="{}" stroke-width="{}"/>"#,
+                    r.rect.left(),
+                    r.rect.top(),
+                    r.rect.width(),
+                    r.rect.height(),
+                    r.corner_radius.nw,
+                    color(r.fill),
+                    color(r.stroke.color),
+                    r.stroke.width
+                );
+            }
+            Shape::Circle(c) => {
+                let _ = write!(
+                    out,
+                    r#"<circle cx="{}" cy="{}" r="{}" fill="{}" stroke="{}" stroke-width="{}"/>"#,
+                    c.center.x,
+                    c.center.y,
+                    c.radius,
+                    color(c.fill),
+                    color(c.stroke.color),
+                    c.stroke.width
+                );
+            }
+            Shape::Text(t) => {
+                for row in &t.galley.rows {
+                    let Some(first) = row.row.glyphs.first() else { continue };
+                    let Some(format) = t.galley.job.sections.first().map(|s| &s.format) else {
+                        continue;
+                    };
+                    let c = t
+                        .override_text_color
+                        .unwrap_or(if format.color == Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            format.color
+                        });
+                    let text: String = row.row.text();
+                    let _ = write!(
+                        out,
+                        r#"<text x="{}" y="{}" font-size="{}" fill="{}" font-family="IBM Plex Sans, sans-serif" xml:space="preserve">{}</text>"#,
+                        t.pos.x + row.pos.x + first.pos.x,
+                        t.pos.y + row.pos.y + first.pos.y,
+                        format.font_id.size,
+                        color(c),
+                        esc(&text)
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn render(shapes: &[ClippedShape], screen: Rect, background: Color32) -> String {
+        let mut out = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="{}"/>"#,
+            color(background),
+            w = screen.width(),
+            h = screen.height()
+        );
+        for (i, c) in shapes.iter().enumerate() {
+            let r = c.clip_rect.intersect(screen);
+            if r.width() <= 0.0 || r.height() <= 0.0 {
+                continue;
+            }
+            let _ = write!(
+                out,
+                r#"<clipPath id="c{i}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath><g clip-path="url(#c{i})">"#,
+                r.left(),
+                r.top(),
+                r.width(),
+                r.height()
+            );
+            shape(&mut out, &c.shape);
+            out.push_str("</g>");
+        }
+        out.push_str("</svg>");
+        out
+    }
+}
+
 #[cfg(test)]
 mod glyph_tests {
     /// Tous les symboles de l'interface doivent exister dans les polices
     /// installées (sinon egui affiche un carré vide).
     #[test]
     fn every_ui_glyph_exists() {
-        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ";
+        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ—↓";
         let ctx = egui::Context::default();
         hydropneu_ui::fonts::install(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |_| {});

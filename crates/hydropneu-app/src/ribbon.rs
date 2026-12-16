@@ -36,6 +36,14 @@ impl RibbonTab {
     }
 }
 
+/// État de l'onglet Mesures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeasuresState {
+    pub curves_open: bool,
+    /// Des mesures sont enregistrées (simulation en cours ou dernière arrêtée).
+    pub recorded: bool,
+}
+
 /// Toutes les commandes, pour la recherche.
 pub fn commands() -> Vec<(String, Action)> {
     let mut list: Vec<(String, Action)> = ComponentKind::ALL
@@ -69,6 +77,8 @@ pub fn commands() -> Vec<(String, Action)> {
                 "Paramètres du calcul (fluide, clapets, frottements)",
                 Action::CalcSettings,
             ),
+            ("Courbes des mesures (tracé temporel)", Action::ToggleCurves),
+            ("Exporter les mesures en CSV", Action::ExportCsv),
         ]
         .map(|(l, a)| (l.to_owned(), a)),
     );
@@ -324,20 +334,52 @@ fn simulation_tab(ui: &mut Ui, pal: &Palette, sim: Status, action: &mut Option<A
     });
 }
 
-fn measures_tab(ui: &mut Ui, pal: &Palette) {
-    const SOON: &str = "Les instruments arrivent avec le moteur de calcul";
+fn measures_tab(ui: &mut Ui, pal: &Palette, state: MeasuresState, action: &mut Option<Action>) {
     group(ui, pal, "Instruments", |ui| {
-        for (label, letter) in [
-            ("Manomètre", "p"),
-            ("Débitmètre", "Q"),
-            ("Tachymètre", "n"),
-            ("Wattmètre", "W"),
+        for (kind, tip) in [
+            (
+                ComponentKind::PressureGauge,
+                "Insérer un manomètre, puis le piquer sur une conduite : sa pression est enregistrée",
+            ),
+            (
+                ComponentKind::FlowMeter,
+                "Insérer un débitmètre, à placer en ligne sur une conduite : son débit est enregistré",
+            ),
         ] {
-            ribbon_button(ui, pal, label, false, gauge_icon(letter, *pal)).on_hover_text(SOON);
+            let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
+                paint_symbol_icon(painter, rect, kind, pal);
+            });
+            if resp.on_hover_text(tip).clicked() {
+                *action = Some(Action::Insert(kind));
+            }
+        }
+        for (label, letter) in [("Tachymètre", "n"), ("Wattmètre", "W")] {
+            ribbon_button(ui, pal, label, false, gauge_icon(letter, *pal))
+                .on_hover_text("Version suivante : la vitesse des moteurs est déjà enregistrée");
         }
     });
     group(ui, pal, "Courbes", |ui| {
-        ribbon_button(ui, pal, "Tracé\ntemporel", false, glyph_icon("📈", pal.text_dim)).on_hover_text(SOON);
+        let (label, tip) = if state.curves_open {
+            ("Masquer\nles courbes", "Fermer le panneau sous le schéma")
+        } else {
+            (
+                "Tracé\ntemporel",
+                "Courbes des manomètres, débitmètres et vérins sous le schéma",
+            )
+        };
+        if ribbon_button(ui, pal, label, true, glyph_icon("📈", pal.accent))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            *action = Some(Action::ToggleCurves);
+        }
+        let color = if state.recorded { pal.text } else { pal.text_dim };
+        if ribbon_button(ui, pal, "Exporter\nen CSV", state.recorded, glyph_icon("↓", color))
+            .on_hover_text("Toutes les mesures enregistrées, pour un tableur (compte rendu)")
+            .clicked()
+        {
+            *action = Some(Action::ExportCsv);
+        }
     });
 }
 
@@ -368,6 +410,7 @@ pub fn show(
     query: &mut String,
     selection: bool,
     sim: Status,
+    measures: MeasuresState,
 ) -> Option<Action> {
     let mut action = None;
     // La carte hérite de la disposition horizontale du parent : on empile ici.
@@ -428,7 +471,7 @@ pub fn show(
                         match tab {
                             RibbonTab::Schema => schema_tab(ui, pal, selection, &mut action),
                             RibbonTab::Simulation => simulation_tab(ui, pal, sim, &mut action),
-                            RibbonTab::Measures => measures_tab(ui, pal),
+                            RibbonTab::Measures => measures_tab(ui, pal, measures, &mut action),
                             RibbonTab::View => view_tab(ui, pal, &mut action),
                         }
                     });

@@ -69,10 +69,25 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
                 ));
             }
         });
-    CollapsingHeader::new("◔  Mesures (0)")
+    let instruments: Vec<&hydropneu_core::Component> = doc
+        .circuit
+        .components
+        .iter()
+        .filter(|c| matches!(c.kind(), ComponentKind::PressureGauge | ComponentKind::FlowMeter))
+        .collect();
+    CollapsingHeader::new(format!("◔  Mesures ({})", instruments.len()))
         .id_salt("hp_mesures")
         .show(ui, |ui| {
-            ui.label(dim(pal, "Aucun instrument pour l'instant."));
+            if instruments.is_empty() {
+                ui.label(dim(
+                    pal,
+                    "Aucun appareil : manomètre et débitmètre dans l'onglet Mesures.",
+                ));
+            }
+            for c in instruments {
+                ui.label(dim(pal, format!("{}  {}", c.tag, c.kind().label())));
+            }
+            ui.label(dim(pal, "Vérins et moteurs sont aussi enregistrés (courbes)."));
         });
     CollapsingHeader::new(format!("⇄  Couplages ({})", doc.circuit.couplings.len()))
         .id_salt("hp_couplages")

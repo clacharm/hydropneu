@@ -15,8 +15,8 @@
 //! Les positions sont en pixels. Les deux dernières valeurs d'un enregistrement
 //! sont l'angle (degrés, sens trigonométrique) et le retournement. Le moteur et
 //! la pompe sont liés par juxtaposition, la masse et son vérin par leur numéro :
-//! ces liaisons sont reconstruites ici. Les appareils de mesure ne sont pas
-//! repris (ils reviendront avec l'onglet Mesures).
+//! ces liaisons sont reconstruites ici. Les appareils de mesure sont posés sur
+//! la conduite hydraulique la plus proche de leur étiquette.
 
 use std::collections::HashMap;
 use std::fmt;

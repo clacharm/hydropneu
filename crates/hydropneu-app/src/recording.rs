@@ -1,0 +1,413 @@
+//! Enregistrement des mesures pendant la simulation : manomètres,
+//! débitmètres, vérins (position, vitesse de tige) et moteurs hydrauliques,
+//! échantillonnés à pas de temps simulé fixe, puis exportés en CSV.
+
+use hydropneu_core::sim::Simulation;
+use hydropneu_core::{Circuit, ComponentId, ComponentKind, PortRef};
+
+/// Période d'échantillonnage au départ (s de temps simulé).
+pub const PERIOD_S: f64 = 0.01;
+
+/// Au-delà de ce nombre d'échantillons, un sur deux est retiré et la période
+/// doublée : la mémoire reste bornée quelle que soit la durée du TP.
+const MAX_SAMPLES: usize = 30_000;
+
+/// Unité d'une voie ; une bande de courbes par unité.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    Bar,
+    Lpm,
+    Mm,
+    CmPerS,
+    Rpm,
+}
+
+impl Unit {
+    /// Ordre des bandes, de haut en bas.
+    pub const ALL: [Unit; 5] = [Unit::Bar, Unit::Lpm, Unit::Mm, Unit::CmPerS, Unit::Rpm];
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Unit::Bar => "bar",
+            Unit::Lpm => "L/min",
+            Unit::Mm => "mm",
+            Unit::CmPerS => "cm/s",
+            Unit::Rpm => "tr/min",
+        }
+    }
+
+    /// Grandeur tracée dans la bande.
+    pub fn quantity(self) -> &'static str {
+        match self {
+            Unit::Bar => "Pression",
+            Unit::Lpm => "Débit",
+            Unit::Mm => "Position de tige",
+            Unit::CmPerS => "Vitesse de tige",
+            Unit::Rpm => "Vitesse de rotation",
+        }
+    }
+
+    /// Décimales des valeurs affichées et exportées.
+    pub fn decimals(self) -> usize {
+        match self {
+            Unit::Bar | Unit::Mm => 2,
+            Unit::Lpm | Unit::CmPerS => 3,
+            Unit::Rpm => 1,
+        }
+    }
+}
+
+/// Ce que mesure une voie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// Manomètre.
+    Gauge,
+    /// Débitmètre (débit qui le traverse de « in » vers « out »).
+    Flow,
+    RodPosition,
+    RodSpeed,
+    MotorSpeed,
+}
+
+impl Probe {
+    pub fn unit(self) -> Unit {
+        match self {
+            Probe::Gauge => Unit::Bar,
+            Probe::Flow => Unit::Lpm,
+            Probe::RodPosition => Unit::Mm,
+            Probe::RodSpeed => Unit::CmPerS,
+            Probe::MotorSpeed => Unit::Rpm,
+        }
+    }
+
+    fn read(self, circuit: &Circuit, engine: &Simulation, id: ComponentId) -> f64 {
+        let v = match self {
+            Probe::Gauge => engine.pressure_bar(circuit, &PortRef::new(id, "port")),
+            Probe::Flow => engine.flow_lpm(circuit, &PortRef::new(id, "in")),
+            Probe::RodPosition => engine.rod(id).map(|r| r.position_mm),
+            Probe::RodSpeed => engine.rod(id).map(|r| r.velocity_mm_s / 10.0),
+            Probe::MotorSpeed => engine.motor_speed_rpm(id),
+        };
+        v.unwrap_or(f64::NAN)
+    }
+}
+
+/// Une grandeur enregistrée.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Channel {
+    pub component: ComponentId,
+    pub probe: Probe,
+    /// Repère du composant au départ de la simulation (MA1, V1…).
+    pub tag: String,
+    /// Courbe affichée.
+    pub shown: bool,
+    /// Rang de la voie parmi celles de même unité : fixe sa couleur, qui ne
+    /// change pas quand on masque les autres.
+    pub slot: usize,
+}
+
+impl Channel {
+    pub fn unit(&self) -> Unit {
+        self.probe.unit()
+    }
+
+    /// Libellé court, dans la liste et les bulles : « MA1 », « V1 position ».
+    pub fn label(&self) -> String {
+        match self.probe {
+            Probe::Gauge | Probe::Flow | Probe::MotorSpeed => self.tag.clone(),
+            Probe::RodPosition => format!("{} position", self.tag),
+            Probe::RodSpeed => format!("{} vitesse", self.tag),
+        }
+    }
+
+    /// En-tête de colonne CSV : « MA1 pression (bar) ».
+    fn column(&self) -> String {
+        let what = match self.probe {
+            Probe::Gauge => "pression",
+            Probe::Flow => "débit",
+            Probe::RodPosition => "position tige",
+            Probe::RodSpeed => "vitesse tige",
+            Probe::MotorSpeed => "vitesse",
+        };
+        format!("{} {what} ({})", self.tag, self.unit().symbol())
+    }
+}
+
+/// Fenêtre de temps affichée.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Window {
+    All,
+    Last(f64),
+}
+
+impl Window {
+    pub const ALL: [Window; 3] = [Window::All, Window::Last(30.0), Window::Last(10.0)];
+
+    pub fn label(self) -> String {
+        match self {
+            Window::All => "Tout".to_owned(),
+            Window::Last(s) => format!("{s:.0} s"),
+        }
+    }
+}
+
+pub struct Recording {
+    pub channels: Vec<Channel>,
+    pub times: Vec<f64>,
+    /// Une série par voie, alignée sur `times` ; NaN si la grandeur manque.
+    pub values: Vec<Vec<f64>>,
+    pub window: Window,
+    period: f64,
+}
+
+impl Recording {
+    /// Voies de tous les appareils du montage, dans l'ordre du circuit.
+    pub fn new(circuit: &Circuit) -> Self {
+        let mut channels: Vec<Channel> = Vec::new();
+        let mut push = |c: &hydropneu_core::Component, probe: Probe| {
+            let slot = channels.iter().filter(|ch| ch.unit() == probe.unit()).count();
+            channels.push(Channel {
+                component: c.id,
+                probe,
+                tag: c.tag.clone(),
+                shown: true,
+                slot,
+            });
+        };
+        for c in &circuit.components {
+            match c.kind() {
+                ComponentKind::PressureGauge => push(c, Probe::Gauge),
+                ComponentKind::FlowMeter => push(c, Probe::Flow),
+                ComponentKind::HydraulicMotor => push(c, Probe::MotorSpeed),
+                ComponentKind::SingleActingCylinder
+                | ComponentKind::DoubleActingCylinder
+                | ComponentKind::DoubleRodCylinder => {
+                    push(c, Probe::RodPosition);
+                    push(c, Probe::RodSpeed);
+                }
+                _ => {}
+            }
+        }
+        let values = vec![Vec::new(); channels.len()];
+        Self {
+            channels,
+            times: Vec::new(),
+            values,
+            window: Window::All,
+            period: PERIOD_S,
+        }
+    }
+
+    /// Instant du prochain échantillon (s).
+    pub fn next_sample(&self) -> f64 {
+        // Multiples exacts de la période : pas de dérive des instants.
+        self.times
+            .last()
+            .map_or(0.0, |t| ((t / self.period).round() + 1.0) * self.period)
+    }
+
+    /// Relève toutes les voies à l'instant courant du moteur.
+    pub fn sample(&mut self, circuit: &Circuit, engine: &Simulation) {
+        self.times.push(engine.time());
+        for (ch, series) in self.channels.iter().zip(&mut self.values) {
+            series.push(ch.probe.read(circuit, engine, ch.component));
+        }
+        if self.times.len() > MAX_SAMPLES {
+            self.decimate();
+        }
+    }
+
+    fn decimate(&mut self) {
+        let keep_even = |v: &mut Vec<f64>| {
+            let mut i = 0;
+            v.retain(|_| {
+                i += 1;
+                i % 2 == 1
+            });
+        };
+        keep_even(&mut self.times);
+        for series in &mut self.values {
+            keep_even(series);
+        }
+        self.period *= 2.0;
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.times.last().copied().unwrap_or(0.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.times.is_empty()
+    }
+
+    /// Indice de l'échantillon le plus proche de `t`.
+    pub fn index_at(&self, t: f64) -> Option<usize> {
+        if self.times.is_empty() {
+            return None;
+        }
+        let i = self.times.partition_point(|x| *x < t);
+        if i == 0 {
+            return Some(0);
+        }
+        if i >= self.times.len() {
+            return Some(self.times.len() - 1);
+        }
+        Some(if t - self.times[i - 1] <= self.times[i] - t {
+            i - 1
+        } else {
+            i
+        })
+    }
+
+    /// Dernière valeur d'une voie.
+    pub fn last(&self, channel: usize) -> Option<f64> {
+        self.values.get(channel)?.last().copied().filter(|v| v.is_finite())
+    }
+
+    /// Tableau CSV pour un tableur français : « ; » entre colonnes, virgule
+    /// décimale, BOM UTF-8 pour que les accents passent, toutes les voies.
+    pub fn to_csv(&self) -> String {
+        let mut out = String::from("\u{feff}t (s)");
+        for ch in &self.channels {
+            out.push(';');
+            out.push_str(&ch.column());
+        }
+        out.push_str("\r\n");
+        for (i, t) in self.times.iter().enumerate() {
+            out.push_str(&fr(*t, 3));
+            for (ch, series) in self.channels.iter().zip(&self.values) {
+                out.push(';');
+                let v = series[i];
+                if v.is_finite() {
+                    out.push_str(&fr(v, ch.unit().decimals()));
+                }
+            }
+            out.push_str("\r\n");
+        }
+        out
+    }
+}
+
+fn fr(value: f64, decimals: usize) -> String {
+    // Pas de « -0,000 » dans le tableur.
+    let s = format!("{value:.decimals$}");
+    let s = if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        s.trim_start_matches('-').to_owned()
+    } else {
+        s
+    };
+    s.replace('.', ",")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use hydropneu_core::examples::montage1;
+    use hydropneu_core::{GridPos, Params, ValvePosition};
+
+    /// Montage 1 avec un manomètre au refoulement de la pompe.
+    pub(crate) fn with_gauge() -> Circuit {
+        let mut c = montage1();
+        let pump = c
+            .components
+            .iter()
+            .find(|x| x.kind() == ComponentKind::FixedPump)
+            .unwrap()
+            .id;
+        // Manomètre sur la sortie de la pompe : piquage par un T.
+        let out = c
+            .connections
+            .iter()
+            .position(|k| [&k.a, &k.b].contains(&&PortRef::new(pump, "out")))
+            .unwrap();
+        let gauge = c.add(Params::PressureGauge, GridPos::new(-30, -30));
+        let tee = c
+            .insert_tee(out, GridPos::new(-30, -25), Vec::new(), Vec::new())
+            .unwrap();
+        c.connect(PortRef::new(tee, "3"), PortRef::new(gauge, "port"), Vec::new())
+            .unwrap();
+        c
+    }
+
+    #[test]
+    fn channels_follow_the_instruments() {
+        let rec = Recording::new(&with_gauge());
+        let labels: Vec<String> = rec.channels.iter().map(Channel::label).collect();
+        assert!(labels.iter().any(|l| l.starts_with("MA")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.ends_with("position")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.ends_with("vitesse")), "{labels:?}");
+        assert!(rec.channels.iter().all(|c| c.slot == 0));
+    }
+
+    #[test]
+    fn samples_and_exports() {
+        let mut c = with_gauge();
+        assert!(c.issues().is_empty(), "{:?}", c.issues());
+        if let Some(Params::Valve43 { position, .. }) = c
+            .components
+            .iter_mut()
+            .find(|x| x.kind() == ComponentKind::Valve43)
+            .map(|x| &mut x.params)
+        {
+            *position = ValvePosition::Left;
+        }
+        let mut engine = Simulation::new(&c);
+        let mut rec = Recording::new(&c);
+        rec.sample(&c, &engine);
+        while engine.time() < 1.0 - 1e-9 {
+            let dt = rec.next_sample() - engine.time();
+            engine.advance(&c, dt).unwrap();
+            rec.sample(&c, &engine);
+        }
+        assert_eq!(rec.times.len(), 101);
+        let gauge = rec.channels.iter().position(|ch| ch.probe == Probe::Gauge).unwrap();
+        // Le manomètre lit la pression de refoulement de la pompe.
+        let p = rec.last(gauge).unwrap();
+        let pump = c
+            .components
+            .iter()
+            .find(|x| x.kind() == ComponentKind::FixedPump)
+            .unwrap()
+            .id;
+        let out = engine.pressure_bar(&c, &PortRef::new(pump, "out")).unwrap();
+        assert!(p > 0.1 && (p - out).abs() < 1e-9, "manomètre {p} bar, pompe {out} bar");
+        let pos = rec
+            .channels
+            .iter()
+            .position(|ch| ch.probe == Probe::RodPosition)
+            .unwrap();
+        assert!(rec.last(pos).unwrap() > 10.0);
+        assert_eq!(rec.index_at(0.504), Some(50));
+        assert_eq!(rec.index_at(-3.0), Some(0));
+        assert_eq!(rec.index_at(9.0), Some(100));
+
+        let csv = rec.to_csv();
+        let mut lines = csv.lines();
+        let head = lines.next().unwrap();
+        assert!(head.starts_with("\u{feff}t (s);"), "{head}");
+        assert!(
+            head.contains("pression (bar)") && head.contains("position tige (mm)"),
+            "{head}"
+        );
+        assert_eq!(lines.clone().count(), 101);
+        let last = lines.last().unwrap();
+        assert!(last.starts_with("1,000;"), "{last}");
+        assert_eq!(rec.times[99], 0.99);
+        assert_eq!(last.split(';').count(), rec.channels.len() + 1);
+    }
+
+    #[test]
+    fn long_runs_are_decimated() {
+        let c = montage1();
+        let engine = Simulation::new(&c);
+        let mut rec = Recording::new(&c);
+        for _ in 0..=MAX_SAMPLES {
+            rec.sample(&c, &engine);
+        }
+        assert_eq!(rec.times.len(), MAX_SAMPLES / 2 + 1);
+        assert!(rec.values.iter().all(|v| v.len() == rec.times.len()));
+        assert!((rec.period - 2.0 * PERIOD_S).abs() < 1e-12);
+        assert_eq!(fr(-0.0001, 2), "0,00");
+        assert_eq!(fr(-1.5, 1), "-1,5");
+    }
+}

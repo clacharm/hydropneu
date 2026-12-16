@@ -3,6 +3,8 @@
 use hydropneu_core::sim::{SimError, Simulation};
 use hydropneu_core::{Circuit, Params, PortRef};
 
+use crate::recording::Recording;
+
 /// Facteurs de vitesse proposés (temps simulé / temps réel).
 pub const SPEEDS: [f64; 6] = [0.1, 0.25, 1.0, 2.0, 5.0, 10.0];
 
@@ -45,14 +47,20 @@ pub struct Run {
     pub engine: Simulation,
     pub running: bool,
     pub speed: f64,
+    /// Mesures enregistrées depuis le départ.
+    pub recording: Recording,
 }
 
 impl Run {
     pub fn new(circuit: &Circuit, speed: f64) -> Self {
+        let engine = Simulation::new(circuit);
+        let mut recording = Recording::new(circuit);
+        recording.sample(circuit, &engine);
         Self {
-            engine: Simulation::new(circuit),
+            engine,
             running: true,
             speed,
+            recording,
         }
     }
 
@@ -62,7 +70,22 @@ impl Run {
         if !self.running {
             return Ok(());
         }
-        self.engine.advance(circuit, (frame_s * self.speed).min(MAX_FRAME_S))
+        self.advance(circuit, (frame_s * self.speed).min(MAX_FRAME_S))
+    }
+
+    /// Avance de `dt` secondes simulées en relevant les mesures à chaque
+    /// période d'échantillonnage (indépendant de la cadence d'affichage).
+    pub fn advance(&mut self, circuit: &Circuit, dt: f64) -> Result<(), SimError> {
+        let end = self.engine.time() + dt;
+        while self.engine.time() < end - 1.0e-9 {
+            let next = self.recording.next_sample();
+            let t = self.engine.time();
+            self.engine.advance(circuit, (next - t).min(end - t).max(1.0e-9))?;
+            if self.engine.time() >= next - 1.0e-9 {
+                self.recording.sample(circuit, &self.engine);
+            }
+        }
+        Ok(())
     }
 
     pub fn time(&self) -> f64 {
@@ -214,6 +237,8 @@ mod tests {
         let mut run = Run::new(&c, 10.0);
         run.tick(&c, 2.0).unwrap();
         assert!((run.time() - MAX_FRAME_S).abs() < 1e-9);
+        // Échantillons tous les 10 ms, quelle que soit la durée de l'image.
+        assert_eq!(run.recording.times.len(), 11);
     }
 
     #[test]

@@ -75,6 +75,9 @@ pub struct Document {
     pub valve_shifts: std::collections::HashMap<ComponentId, f32>,
     /// Simulation en cours (arrêtée : rien).
     pub run: Option<crate::simulation::Run>,
+    /// Mesures de la dernière simulation arrêtée, gardées pour les courbes
+    /// et l'export jusqu'au prochain départ.
+    pub last_recording: Option<crate::recording::Recording>,
     undo: Vec<Circuit>,
     redo: Vec<Circuit>,
 }
@@ -95,8 +98,28 @@ impl Document {
             message: None,
             valve_shifts: std::collections::HashMap::new(),
             run: None,
+            last_recording: None,
             undo: Vec::new(),
             redo: Vec::new(),
+        }
+    }
+
+    /// Arrête la simulation en gardant ses mesures.
+    pub fn stop_run(&mut self) {
+        if let Some(run) = self.run.take() {
+            self.last_recording = Some(run.recording);
+        }
+    }
+
+    /// Mesures à afficher : simulation en cours, sinon la dernière.
+    pub fn recording(&self) -> Option<&crate::recording::Recording> {
+        self.run.as_ref().map(|r| &r.recording).or(self.last_recording.as_ref())
+    }
+
+    pub fn recording_mut(&mut self) -> Option<&mut crate::recording::Recording> {
+        match self.run.as_mut() {
+            Some(run) => Some(&mut run.recording),
+            None => self.last_recording.as_mut(),
         }
     }
 
