@@ -6,6 +6,7 @@
 //! [`HydroPneuApp::show`] à chaque image quand le module est affiché.
 //! L'exécutable autonome (`src/main.rs`) passe par `eframe::App`.
 
+mod analysis;
 mod canvas;
 mod curves;
 mod document;
@@ -56,6 +57,8 @@ pub enum Action {
     CalcSettings,
     /// Afficher ou masquer le panneau des courbes.
     ToggleCurves,
+    /// Courbes sur toute la fenêtre, ou retour sous le schéma.
+    ToggleCurvesFull,
     /// Exporter les mesures enregistrées en CSV.
     ExportCsv,
 }
@@ -83,6 +86,8 @@ pub struct HydroPneuApp {
     settings_open: bool,
     /// Panneau des courbes affiché sous le schéma.
     curves_open: bool,
+    /// Courbes sur toute la fenêtre (schéma et navigateur masqués).
+    curves_full: bool,
     /// Dans un hôte (lanceur ELEXIA) : ses polices et son thème restent les
     /// siens ; le style SolidCraft n'est appliqué que le temps de dessiner
     /// le module, et le thème clair / sombre suit celui de l'hôte.
@@ -111,6 +116,7 @@ impl HydroPneuApp {
             speed: 1.0,
             settings_open: false,
             curves_open: false,
+            curves_full: false,
             embedded: false,
         }
     }
@@ -199,73 +205,98 @@ impl HydroPneuApp {
             .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin::symmetric(12, 4)))
             .show(ctx, |ui| self.status_bar(ui, &pal));
 
-        egui::SidePanel::left("hp_navigateur")
-            .resizable(true)
-            .default_width(320.0)
-            .width_range(240.0..=520.0)
-            .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin {
-                left: 8,
-                right: 4,
-                top: 0,
-                bottom: 8,
-            }))
-            .show(ctx, |ui| {
-                if let Some(doc) = self.docs.get_mut(self.active) {
-                    navigator::show_tree(ui, &pal, doc);
-                    ui.add_space(8.0);
-                    if let Some(a) = navigator::show_properties(ui, &pal, doc) {
-                        actions.push(a);
-                    }
-                }
-            });
-
-        if self.curves_open {
-            egui::TopBottomPanel::bottom("hp_courbes")
+        let full = self.curves_open && self.curves_full;
+        if full && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            actions.push(Action::ToggleCurvesFull);
+        }
+        if !full {
+            egui::SidePanel::left("hp_navigateur")
                 .resizable(true)
-                .default_height(330.0)
-                .height_range(170.0..=720.0)
+                .default_width(320.0)
+                .width_range(240.0..=520.0)
                 .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin {
-                    left: 4,
-                    right: 8,
+                    left: 8,
+                    right: 4,
                     top: 0,
                     bottom: 8,
                 }))
                 .show(ctx, |ui| {
-                    card(&pal).show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        let doc = self.docs.get_mut(self.active);
-                        let running = sim.running;
-                        match curves::show(ui, &pal, doc.and_then(Document::recording_mut), running) {
-                            Some(curves::PanelAction::Close) => actions.push(Action::ToggleCurves),
-                            Some(curves::PanelAction::ExportCsv) => actions.push(Action::ExportCsv),
-                            None => {}
+                    if let Some(doc) = self.docs.get_mut(self.active) {
+                        navigator::show_tree(ui, &pal, doc);
+                        ui.add_space(8.0);
+                        if let Some(a) = navigator::show_properties(ui, &pal, doc) {
+                            actions.push(a);
                         }
-                    });
+                    }
                 });
         }
 
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal.app_bar).inner_margin(Margin {
-                left: 4,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
-            .show(ctx, |ui| {
-                if let Some(doc) = self.docs.get_mut(self.active) {
-                    canvas::show(ui, &pal, doc);
-                    if let Some(a) = simulation_overlay(ui, &pal, sim) {
-                        actions.push(a);
+        let margin = Margin {
+            left: 4,
+            right: 8,
+            top: 0,
+            bottom: 8,
+        };
+        let active = self.active;
+        let curves_panel = |ui: &mut egui::Ui, docs: &mut Vec<Document>, actions: &mut Vec<Action>| {
+            card(&pal).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                let (rec, view) = match docs.get_mut(active) {
+                    Some(doc) => {
+                        let (rec, view) = doc.curves_parts();
+                        (rec, Some(view))
                     }
-                    if sim.started {
-                        pressure_legend(ui, &pal, simulation::color_scale_bar(&doc.circuit));
-                    }
-                } else {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new("Aucun montage ouvert : Fichier → Nouveau montage").color(pal.text_dim));
-                    });
+                    None => (None, None),
+                };
+                let mut spare = curves::CurvesView::default();
+                let view = view.unwrap_or(&mut spare);
+                match curves::show(ui, &pal, rec, view, sim.running, full) {
+                    Some(curves::PanelAction::Close) => actions.push(Action::ToggleCurves),
+                    Some(curves::PanelAction::ExportCsv) => actions.push(Action::ExportCsv),
+                    Some(curves::PanelAction::ToggleFull) => actions.push(Action::ToggleCurvesFull),
+                    None => {}
                 }
             });
+        };
+
+        if full {
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(pal.app_bar)
+                        .inner_margin(Margin { left: 8, ..margin }),
+                )
+                .show(ctx, |ui| curves_panel(ui, &mut self.docs, &mut actions));
+        } else {
+            if self.curves_open {
+                egui::TopBottomPanel::bottom("hp_courbes")
+                    .resizable(true)
+                    .default_height(360.0)
+                    .height_range(170.0..=900.0)
+                    .frame(Frame::new().fill(pal.app_bar).inner_margin(margin))
+                    .show(ctx, |ui| curves_panel(ui, &mut self.docs, &mut actions));
+            }
+
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(pal.app_bar).inner_margin(margin))
+                .show(ctx, |ui| {
+                    if let Some(doc) = self.docs.get_mut(self.active) {
+                        canvas::show(ui, &pal, doc);
+                        if let Some(a) = simulation_overlay(ui, &pal, sim) {
+                            actions.push(a);
+                        }
+                        if sim.started {
+                            pressure_legend(ui, &pal, simulation::color_scale_bar(&doc.circuit));
+                        }
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                RichText::new("Aucun montage ouvert : Fichier → Nouveau montage").color(pal.text_dim),
+                            );
+                        });
+                    }
+                });
+        }
 
         self.report_window(ctx, &pal);
         if let Some(doc) = self.docs.get_mut(self.active) {
@@ -597,6 +628,12 @@ impl HydroPneuApp {
             }
             Action::ToggleCurves => {
                 self.curves_open = !self.curves_open;
+                self.curves_full = false;
+                return;
+            }
+            Action::ToggleCurvesFull => {
+                self.curves_full = !self.curves_full;
+                self.curves_open = true;
                 return;
             }
             Action::ExportCsv => {
@@ -689,6 +726,7 @@ impl HydroPneuApp {
             | Action::SimSpeed(_)
             | Action::CalcSettings
             | Action::ToggleCurves
+            | Action::ToggleCurvesFull
             | Action::ExportCsv => {}
         }
     }
@@ -1000,6 +1038,70 @@ mod tests {
     }
 
     #[test]
+    fn curves_zoom_and_cursors_with_the_mouse() {
+        let ctx = egui::Context::default();
+        let mut app = running_app(3.0);
+        app.docs[0].run.as_mut().unwrap().running = false;
+        app.run(Action::ToggleCurvesFull, &ctx);
+        assert!(app.curves_open && app.curves_full);
+        let mut time = 0.0;
+        let mut frame = |app: &mut HydroPneuApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.show(ctx));
+        };
+        let at = |x, y| egui::Event::PointerMoved(egui::pos2(x, y));
+        frame(&mut app, vec![at(600.0, 500.0)]);
+
+        // Rectangle de zoom : le temps, et les valeurs du graphe de départ.
+        frame(&mut app, vec![button(egui::pos2(600.0, 500.0), true)]);
+        frame(&mut app, vec![at(650.0, 505.0)]);
+        frame(&mut app, vec![at(800.0, 530.0)]);
+        frame(&mut app, vec![button(egui::pos2(800.0, 530.0), false)]);
+        let zoom = app.docs[0].curves.zoom.clone().expect("zoomé");
+        assert!(
+            zoom.t.0 > 0.5 && zoom.t.1 < 4.5 && zoom.t.1 - zoom.t.0 < 2.0,
+            "{zoom:?}"
+        );
+        assert!(!zoom.y.is_empty(), "rectangle haut de 30 px : valeurs zoomées aussi");
+
+        // Clic : curseur A sur un échantillon, dans la plage zoomée.
+        frame(&mut app, vec![at(700.0, 600.0)]);
+        frame(&mut app, vec![button(egui::pos2(700.0, 600.0), true)]);
+        frame(&mut app, vec![button(egui::pos2(700.0, 600.0), false)]);
+        let a = app.docs[0].curves.a.expect("A posé");
+        assert!(a > zoom.t.0 && a < zoom.t.1, "{a}");
+        assert!(((a / 0.01).round() * 0.01 - a).abs() < 1e-9, "sur un échantillon : {a}");
+
+        // Double-clic : zoom complet ; le zoom précédent reste accessible.
+        for pressed in [true, false, true, false] {
+            frame(&mut app, vec![button(egui::pos2(700.0, 600.0), pressed)]);
+        }
+        assert_eq!(app.docs[0].curves.zoom, None);
+        app.docs[0].curves.zoom_back();
+        assert_eq!(app.docs[0].curves.zoom, Some(zoom));
+
+        // Échap : retour au schéma, courbes toujours ouvertes.
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(&mut app, vec![]);
+        assert!(app.curves_open && !app.curves_full);
+    }
+
+    #[test]
     fn curves_follow_the_simulation_and_survive_stop() {
         let ctx = egui::Context::default();
         let mut app = running_app(1.0);
@@ -1039,6 +1141,23 @@ mod tests {
         app.docs[0].run.as_mut().unwrap().running = false;
         app.tab = RibbonTab::Measures;
         app.curves_open = true;
+        // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
+        if std::env::var("HYDROPNEU_FULL").is_ok() {
+            app.curves_full = true;
+            let (rec, view) = app.docs[0].curves_parts();
+            let rec = rec.unwrap();
+            let find = |p| rec.channels.iter().position(|c| c.probe == p).unwrap();
+            let (pos, speed) = (find(recording::Probe::RodPosition), find(recording::Probe::RodSpeed));
+            let target = curves::layout(rec, view)
+                .iter()
+                .find(|g| g.channels.contains(&pos))
+                .unwrap()
+                .id;
+            view.assign(rec, speed, target);
+            view.a = Some(0.0);
+            view.b = Some(1.0);
+            view.analysed = Some(rec.channels[speed].key());
+        }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0));
         let mut out = None;
         for _ in 0..4 {
@@ -1457,7 +1576,7 @@ mod glyph_tests {
     /// installées (sinon egui affiche un carré vide).
     #[test]
     fn every_ui_glyph_exists() {
-        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ—↓";
+        let used = "⏷◎⊞↔⇄◔⚙⟲⟳🗑▶⏸⏭⏹✔📈⛶−+×⚠🌗🔍→•·²³µΔ—↓±–";
         let ctx = egui::Context::default();
         hydropneu_ui::fonts::install(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |_| {});

@@ -58,7 +58,7 @@ impl Unit {
 }
 
 /// Ce que mesure une voie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Probe {
     /// Manomètre.
     Gauge,
@@ -99,16 +99,21 @@ pub struct Channel {
     pub probe: Probe,
     /// Repère du composant au départ de la simulation (MA1, V1…).
     pub tag: String,
-    /// Courbe affichée.
-    pub shown: bool,
-    /// Rang de la voie parmi celles de même unité : fixe sa couleur, qui ne
-    /// change pas quand on masque les autres.
+    /// Rang de la voie dans l'enregistrement : fixe sa couleur par défaut,
+    /// qui ne change pas quand on masque les autres.
     pub slot: usize,
 }
+
+/// Identité d'une voie d'un essai à l'autre (l'affichage la retrouve).
+pub type ChannelKey = (ComponentId, Probe);
 
 impl Channel {
     pub fn unit(&self) -> Unit {
         self.probe.unit()
+    }
+
+    pub fn key(&self) -> ChannelKey {
+        (self.component, self.probe)
     }
 
     /// Libellé court, dans la liste et les bulles : « MA1 », « V1 position ».
@@ -134,8 +139,9 @@ impl Channel {
 }
 
 /// Fenêtre de temps affichée.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Window {
+    #[default]
     All,
     Last(f64),
 }
@@ -156,7 +162,6 @@ pub struct Recording {
     pub times: Vec<f64>,
     /// Une série par voie, alignée sur `times` ; NaN si la grandeur manque.
     pub values: Vec<Vec<f64>>,
-    pub window: Window,
     period: f64,
 }
 
@@ -165,12 +170,11 @@ impl Recording {
     pub fn new(circuit: &Circuit) -> Self {
         let mut channels: Vec<Channel> = Vec::new();
         let mut push = |c: &hydropneu_core::Component, probe: Probe| {
-            let slot = channels.iter().filter(|ch| ch.unit() == probe.unit()).count();
+            let slot = channels.len();
             channels.push(Channel {
                 component: c.id,
                 probe,
                 tag: c.tag.clone(),
-                shown: true,
                 slot,
             });
         };
@@ -193,7 +197,6 @@ impl Recording {
             channels,
             times: Vec::new(),
             values,
-            window: Window::All,
             period: PERIOD_S,
         }
     }
@@ -336,7 +339,9 @@ pub(crate) mod tests {
         assert!(labels.iter().any(|l| l.starts_with("MA")), "{labels:?}");
         assert!(labels.iter().any(|l| l.ends_with("position")), "{labels:?}");
         assert!(labels.iter().any(|l| l.ends_with("vitesse")), "{labels:?}");
-        assert!(rec.channels.iter().all(|c| c.slot == 0));
+        // Une couleur par voie, même dans un graphe commun.
+        let slots: Vec<usize> = rec.channels.iter().map(|c| c.slot).collect();
+        assert_eq!(slots, (0..rec.channels.len()).collect::<Vec<_>>());
     }
 
     #[test]

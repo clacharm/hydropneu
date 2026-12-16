@@ -581,4 +581,18 @@ Réglé le 16/12/2026 :
    choix dans les propriétés (leviers, bouton-poussoir et rappel par ressort
    ou centrage par ressorts, bistable) ; les positions qui ne se tiennent
    qu'en appuyant y sont grisées.
+   Outils des courbes (16/12/2026) : graphes réglables voie par voie (par
+   défaut un par grandeur ; deux courbes dans un même graphe, ou une par
+   graphe ; deux grandeurs au plus, la seconde en tirets sur un axe de
+   droite), couleur de chaque voie (palette ou libre), zoom au rectangle
+   (temps, et valeurs si le rectangle a de la hauteur), molette sur le temps,
+   déplacement au clic droit glissé, zoom complet (double-clic) et zoom
+   précédent. Curseurs A (clic) et B (clic droit), déplaçables : t, Δt,
+   1/Δt, valeurs de chaque voie en A, en B et leur écart. Calculs sur une
+   voie, entre A et B ou sur la vue : moyenne (trapèzes), minimum, maximum,
+   pente A→B et pente des moindres carrés ; réponse à un échelon posé en A,
+   valeur finale lue en B : temps de montée 10–90 %, temps de réponse à 5 %
+   (dernière sortie de la bande ±5 % de l'écart), dépassement, avec repères
+   sur la courbe. Panneau en plein écran (Échap pour revenir). Réglages
+   gardés d'un essai à l'autre.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

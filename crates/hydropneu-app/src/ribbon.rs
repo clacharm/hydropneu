@@ -78,6 +78,7 @@ pub fn commands() -> Vec<(String, Action)> {
                 Action::CalcSettings,
             ),
             ("Courbes des mesures (tracé temporel)", Action::ToggleCurves),
+            ("Courbes en plein écran", Action::ToggleCurvesFull),
             ("Exporter les mesures en CSV", Action::ExportCsv),
         ]
         .map(|(l, a)| (l.to_owned(), a)),
@@ -372,6 +373,12 @@ fn measures_tab(ui: &mut Ui, pal: &Palette, state: MeasuresState, action: &mut O
             .clicked()
         {
             *action = Some(Action::ToggleCurves);
+        }
+        if ribbon_button(ui, pal, "Plein\nécran", true, glyph_icon("⛶", pal.text))
+            .on_hover_text("Courbes et calculs sur toute la fenêtre (Échap pour revenir)")
+            .clicked()
+        {
+            *action = Some(Action::ToggleCurvesFull);
         }
         let color = if state.recorded { pal.text } else { pal.text_dim };
         if ribbon_button(ui, pal, "Exporter\nen CSV", state.recorded, glyph_icon("↓", color))

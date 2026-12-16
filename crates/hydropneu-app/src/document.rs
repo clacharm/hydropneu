@@ -81,6 +81,9 @@ pub struct Document {
     /// Mesures de la dernière simulation arrêtée, gardées pour les courbes
     /// et l'export jusqu'au prochain départ.
     pub last_recording: Option<crate::recording::Recording>,
+    /// Réglages des courbes (graphes, zoom, curseurs, couleurs), gardés
+    /// d'un essai à l'autre.
+    pub curves: crate::curves::CurvesView,
     undo: Vec<Circuit>,
     redo: Vec<Circuit>,
 }
@@ -103,6 +106,7 @@ impl Document {
             held: None,
             run: None,
             last_recording: None,
+            curves: crate::curves::CurvesView::default(),
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -120,11 +124,13 @@ impl Document {
         self.run.as_ref().map(|r| &r.recording).or(self.last_recording.as_ref())
     }
 
-    pub fn recording_mut(&mut self) -> Option<&mut crate::recording::Recording> {
-        match self.run.as_mut() {
-            Some(run) => Some(&mut run.recording),
-            None => self.last_recording.as_mut(),
-        }
+    /// Mesures à afficher et réglages des courbes, ensemble.
+    pub fn curves_parts(&mut self) -> (Option<&crate::recording::Recording>, &mut crate::curves::CurvesView) {
+        let rec = match &self.run {
+            Some(run) => Some(&run.recording),
+            None => self.last_recording.as_ref(),
+        };
+        (rec, &mut self.curves)
     }
 
     /// À appeler juste avant une modification du circuit.
