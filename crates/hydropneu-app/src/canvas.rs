@@ -4,11 +4,11 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, PortDomain};
+use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, PortDomain, PortRef};
 use hydropneu_symbols::{self as sym, Dynamic, Line, Paint, Prim, V};
 use hydropneu_ui::Palette;
 
-use crate::document::{Document, Drag, View};
+use crate::document::{Document, Drag, View, WireStart};
 
 /// Taille d'un pas de grille à 100 % (px).
 pub const GRID_PX: f32 = 12.0;
@@ -202,7 +202,204 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
-fn paint_connection(painter: &Painter, doc: &Document, conn: &Connection, tf: &Transform, pal: &Palette) {
+/// Orifice libre sous un point de l'écran, et sa position (repère du schéma).
+fn free_port_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<(PortRef, V)> {
+    let reach = (0.7 * tf.scale).max(7.0);
+    let mut best: Option<(f32, PortRef, V)> = None;
+    for c in &doc.circuit.components {
+        for spec in c.kind().ports() {
+            let port = PortRef::new(c.id, spec.id);
+            if doc.circuit.is_connected(&port) {
+                continue;
+            }
+            let Some(w) = sym::port_world(c, spec.id) else { continue };
+            let d = tf.to_screen(w).distance(p);
+            if d <= reach && best.as_ref().is_none_or(|b| d < b.0) {
+                best = Some((d, port, w));
+            }
+        }
+    }
+    best.map(|(_, port, w)| (port, w))
+}
+
+/// Point d'une conduite sous le curseur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipeHit {
+    pub index: usize,
+    /// Point de la grille sur la conduite, le plus proche du curseur.
+    pub at: GridPos,
+    /// Points de passage avant et après ce point.
+    pub before: Vec<GridPos>,
+    pub after: Vec<GridPos>,
+    pub hydraulic: bool,
+}
+
+fn grid(v: V) -> GridPos {
+    GridPos::new(v[0].round() as i32, v[1].round() as i32)
+}
+
+/// Conduite sous un point de l'écran.
+fn pipe_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<PipeHit> {
+    let reach = (0.4 * tf.scale).max(5.0);
+    let w = tf.to_world(p);
+    let mut best: Option<(f32, PipeHit)> = None;
+    for (index, conn) in doc.circuit.connections.iter().enumerate() {
+        let Some(pts) = route(doc, conn) else { continue };
+        for k in 0..pts.len().saturating_sub(1) {
+            let (a, b) = (pts[k], pts[k + 1]);
+            let d = vec2(b[0] - a[0], b[1] - a[1]);
+            let len2 = d.length_sq();
+            let t = if len2 > 0.0 {
+                ((w[0] - a[0]) * d.x + (w[1] - a[1]) * d.y) / len2
+            } else {
+                0.0
+            };
+            let t = t.clamp(0.0, 1.0);
+            let q = [a[0] + d.x * t, a[1] + d.y * t];
+            let dist = tf.to_screen(q).distance(p);
+            if dist > reach || best.as_ref().is_some_and(|b| b.0 <= dist) {
+                continue;
+            }
+            // Sur la grille, sans quitter le segment (droit, donc à coordonnée entière).
+            let snapped = [
+                q[0].round().clamp(a[0].min(b[0]).ceil(), a[0].max(b[0]).floor()),
+                q[1].round().clamp(a[1].min(b[1]).ceil(), a[1].max(b[1]).floor()),
+            ];
+            let hydraulic = doc
+                .circuit
+                .component(conn.a.component)
+                .and_then(|c| c.kind().port(&conn.a.port))
+                .is_some_and(|s| s.domain == PortDomain::Hydraulic);
+            let hit = PipeHit {
+                index,
+                at: grid(snapped),
+                before: pts[1..=k].iter().map(|v| grid(*v)).collect(),
+                after: pts[k + 1..pts.len() - 1].iter().map(|v| grid(*v)).collect(),
+                hydraulic,
+            };
+            best = Some((dist, hit));
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
+/// Fin d'un tracé de conduite au point `end` de l'écran.
+fn finish_wire(doc: &mut Document, tf: &Transform, from: WireStart, end: Pos2) {
+    let target_port = free_port_at(doc, tf, end).map(|(p, _)| p);
+    let target_pipe = if target_port.is_none() {
+        pipe_at(doc, tf, end)
+    } else {
+        None
+    };
+    let before = doc.circuit.clone();
+    let result: Result<String, String> = match (from, target_port, target_pipe) {
+        (WireStart::Port(a), Some(b), _) => doc
+            .circuit
+            .connect(a, b, Vec::new())
+            .map(|_| "Conduite tracée.".to_owned())
+            .map_err(|e| e.to_string()),
+        (WireStart::Port(a), None, Some(hit)) if hit.hydraulic => {
+            match doc.circuit.insert_tee(hit.index, hit.at, hit.before, hit.after) {
+                Some(tee) => doc
+                    .circuit
+                    .connect(a, PortRef::new(tee, "3"), Vec::new())
+                    .map(|_| "Conduite raccordée par un T.".to_owned())
+                    .map_err(|e| e.to_string()),
+                None => Err("on ne pique pas sur un arbre".to_owned()),
+            }
+        }
+        (
+            WireStart::Pipe {
+                index,
+                at,
+                before: w0,
+                after: w1,
+            },
+            Some(b),
+            _,
+        ) => match doc.circuit.insert_tee(index, at, w0, w1) {
+            Some(tee) => doc
+                .circuit
+                .connect(PortRef::new(tee, "3"), b, Vec::new())
+                .map(|_| "Conduite raccordée par un T.".to_owned())
+                .map_err(|e| e.to_string()),
+            None => Err("on ne pique pas sur un arbre".to_owned()),
+        },
+        (WireStart::Pipe { .. }, None, Some(_)) => {
+            Err("relier une conduite à un orifice libre (pas deux conduites entre elles)".to_owned())
+        }
+        _ => Err("relâcher sur un orifice libre (cercle) ou sur une conduite".to_owned()),
+    };
+    match result {
+        Ok(msg) => {
+            doc.checkpoint_from(before);
+            doc.pipe = None;
+            doc.message = Some(msg);
+        }
+        Err(e) => {
+            doc.circuit = before;
+            doc.message = Some(format!("Conduite non tracée : {e}."));
+        }
+    }
+}
+
+/// Orifices libres : petits cercles ; celui sous le curseur est mis en valeur.
+fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Palette, hovered: Option<&PortRef>) {
+    let wiring = matches!(doc.drag, Drag::Wire { .. });
+    let r = (0.32 * tf.scale).clamp(2.5, 6.0);
+    for c in &doc.circuit.components {
+        for spec in c.kind().ports() {
+            let port = PortRef::new(c.id, spec.id);
+            if doc.circuit.is_connected(&port) {
+                continue;
+            }
+            let Some(w) = sym::port_world(c, spec.id) else { continue };
+            let at = tf.to_screen(w);
+            if hovered == Some(&port) {
+                painter.circle(at, r * 1.6, pal.accent_soft, Stroke::new(1.5_f32, pal.accent));
+            } else {
+                let color = if wiring {
+                    pal.accent
+                } else {
+                    pal.error.gamma_multiply(0.8)
+                };
+                painter.circle(at, r, pal.canvas, Stroke::new(1.2_f32, color));
+            }
+        }
+    }
+}
+
+/// Conduite en cours de tracé, en pointillés jusqu'au curseur.
+fn paint_wire_preview(painter: &Painter, doc: &Document, tf: &Transform, pal: &Palette, from: &WireStart, to: V) {
+    let (start, axis) = match from {
+        WireStart::Port(p) => {
+            let Some(c) = doc.circuit.component(p.component) else {
+                return;
+            };
+            let Some(w) = sym::port_world(c, &p.port) else { return };
+            (w, sym::port_axis(c.kind(), &p.port, c.rotation))
+        }
+        WireStart::Pipe { at, .. } => ([at.x as f32, at.y as f32], None),
+    };
+    let pts = sym::orthogonal_route(&[start, to], axis, None);
+    let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
+    let stroke = Stroke::new(line_width(Line::Normal, tf.scale), pal.accent);
+    for w in screen.windows(2) {
+        painter.extend(Shape::dashed_line(&[w[0], w[1]], stroke, 6.0, 4.0));
+    }
+    if let WireStart::Pipe { .. } = from {
+        painter.circle_filled(screen[0], (0.35 * tf.scale).clamp(2.5, 6.0), pal.accent);
+    }
+}
+
+fn paint_connection(
+    painter: &Painter,
+    doc: &Document,
+    conn: &Connection,
+    tf: &Transform,
+    pal: &Palette,
+    highlight: Option<Color32>,
+) {
     let Some(pts) = route(doc, conn) else { return };
     let mechanical = doc
         .circuit
@@ -212,7 +409,7 @@ fn paint_connection(painter: &Painter, doc: &Document, conn: &Connection, tf: &T
     if mechanical {
         // Arbre : trait double.
         let half = 0.22 * tf.scale;
-        let stroke = Stroke::new(line_width(Line::Thin, tf.scale), pal.shaft);
+        let stroke = Stroke::new(line_width(Line::Thin, tf.scale), highlight.unwrap_or(pal.shaft));
         for w in pts.windows(2) {
             let (a, b) = (tf.to_screen(w[0]), tf.to_screen(w[1]));
             let n = (b - a).normalized().rot90() * half;
@@ -231,6 +428,10 @@ fn paint_connection(painter: &Painter, doc: &Document, conn: &Connection, tf: &T
                 1.6,
             ),
             None => (pal.pipe, 1.0),
+        };
+        let (color, width) = match highlight {
+            Some(h) => (h, width * 1.8),
+            None => (color, width),
         };
         painter.add(Shape::line(
             screen,
@@ -343,34 +544,69 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     let tf = Transform::of(rect, &doc.view);
     doc.hovered = resp.hover_pos().and_then(|p| hit(doc, &tf, p));
 
-    // Glisser : déplacer un composant, ou la vue.
+    let hover_port = resp.hover_pos().and_then(|p| free_port_at(doc, &tf, p));
+    let hover_pipe = resp
+        .hover_pos()
+        .filter(|_| doc.hovered.is_none())
+        .and_then(|p| pipe_at(doc, &tf, p));
+
+    // Glisser : tracer une conduite depuis un orifice libre ou une conduite,
+    // déplacer un composant, ou déplacer la vue.
     if resp.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         let pan_button = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down());
-        doc.drag = match origin.and_then(|p| hit(doc, &tf, p)).filter(|_| !pan_button) {
-            Some(id) => {
-                doc.selection = Some(id);
-                let start = doc.circuit.component(id).map(|c| c.pos).unwrap_or_default();
-                Drag::Move {
-                    id,
-                    start,
-                    origin: tf.to_world(origin.unwrap_or_default()),
-                    moved: false,
+        doc.drag = match origin.filter(|_| !pan_button) {
+            None => Drag::Pan,
+            Some(o) => {
+                let to = tf.to_world(o);
+                if let Some((port, _)) = free_port_at(doc, &tf, o) {
+                    Drag::Wire {
+                        from: WireStart::Port(port),
+                        to,
+                    }
+                } else if let Some(id) = hit(doc, &tf, o) {
+                    doc.selection = Some(id);
+                    doc.pipe = None;
+                    let start = doc.circuit.component(id).map(|c| c.pos).unwrap_or_default();
+                    Drag::Move {
+                        id,
+                        start,
+                        origin: to,
+                        moved: false,
+                    }
+                } else if let Some(hit) = pipe_at(doc, &tf, o).filter(|h| h.hydraulic) {
+                    Drag::Wire {
+                        from: WireStart::Pipe {
+                            index: hit.index,
+                            at: hit.at,
+                            before: hit.before,
+                            after: hit.after,
+                        },
+                        to,
+                    }
+                } else {
+                    Drag::Pan
                 }
             }
-            None => Drag::Pan,
         };
     }
     if resp.dragged() {
-        match doc.drag {
+        let pointer = resp.interact_pointer_pos();
+        match &mut doc.drag {
             Drag::Pan => doc.view.offset += resp.drag_delta(),
+            Drag::Wire { to, .. } => {
+                if let Some(p) = pointer {
+                    *to = tf.to_world(p);
+                }
+            }
             Drag::Move {
                 id,
                 start,
                 origin,
                 moved,
             } => {
-                if let Some(p) = resp.interact_pointer_pos() {
+                let (id, start, origin) = (*id, *start, *origin);
+                if let Some(p) = pointer {
                     let w = tf.to_world(p);
                     let target = GridPos::new(
                         start.x + (w[0] - origin[0]).round() as i32,
@@ -378,14 +614,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                     );
                     let current = doc.circuit.component(id).map(|c| c.pos);
                     if current.is_some_and(|pos| pos != target) {
-                        if !moved {
+                        if !*moved {
+                            *moved = true;
                             doc.checkpoint();
-                            doc.drag = Drag::Move {
-                                id,
-                                start,
-                                origin,
-                                moved: true,
-                            };
                         }
                         if let Some(c) = doc.circuit.component_mut(id) {
                             c.pos = target;
@@ -398,13 +629,24 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         }
     }
     if resp.drag_stopped() {
+        if let Drag::Wire { from, .. } = std::mem::take(&mut doc.drag) {
+            let end = resp.interact_pointer_pos().or(resp.hover_pos());
+            if let Some(end) = end {
+                finish_wire(doc, &tf, from, end);
+            }
+        }
         doc.drag = Drag::None;
     }
 
-    // Clic : sélection, et manœuvre d'un distributeur sur la case visée.
+    // Clic : sélection (composant, sinon conduite), et manœuvre d'un
+    // distributeur sur la case visée.
     if resp.clicked() {
         let pointer = resp.interact_pointer_pos();
         doc.selection = pointer.and_then(|p| hit(doc, &tf, p));
+        doc.pipe = match (doc.selection, pointer) {
+            (None, Some(p)) => pipe_at(doc, &tf, p).map(|h| h.index),
+            _ => None,
+        };
         if let (Some(id), Some(p)) = (doc.selection, pointer) {
             let w = tf.to_world(p);
             if let Some(c) = doc.circuit.component_mut(id) {
@@ -423,8 +665,15 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(10), pal.canvas);
     paint_grid(&painter, rect.shrink(1.0), &tf, pal);
-    for conn in &doc.circuit.connections {
-        paint_connection(&painter, doc, conn, &tf, pal);
+    for (i, conn) in doc.circuit.connections.iter().enumerate() {
+        let highlight = if doc.pipe == Some(i) {
+            Some(pal.accent)
+        } else if hover_pipe.as_ref().is_some_and(|h| h.index == i) && matches!(doc.drag, Drag::None) {
+            Some(pal.accent.gamma_multiply(0.6))
+        } else {
+            None
+        };
+        paint_connection(&painter, doc, conn, &tf, pal, highlight);
     }
     for c in &doc.circuit.components {
         let state = (doc.selection == Some(c.id), doc.hovered == Some(c.id));
@@ -437,6 +686,10 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         };
         paint_component(&painter, c, &tf, pal, state, dynamic);
     }
+    paint_free_ports(&painter, doc, &tf, pal, hover_port.as_ref().map(|(p, _)| p));
+    if let Drag::Wire { from, to } = &doc.drag {
+        paint_wire_preview(&painter, doc, &tf, pal, from, *to);
+    }
     painter.rect_stroke(
         rect,
         CornerRadius::same(10),
@@ -447,6 +700,10 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     match doc.drag {
         Drag::Pan => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
         Drag::Move { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Move),
+        Drag::Wire { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+        Drag::None if hover_port.is_some() || hover_pipe.as_ref().is_some_and(|h| h.hydraulic) => {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)
+        }
         Drag::None if doc.hovered.is_some() => ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand),
         Drag::None => {}
     }
@@ -524,5 +781,112 @@ mod tests {
             .unwrap();
         let p = tf.to_screen(sym::to_world(valve, [6.0, 0.0]));
         assert_eq!(hit(&doc, &tf, p), Some(valve.id));
+    }
+
+    /// Pompe P1 en (0, 0) et réservoir R1 en (12, 8), sans conduite ; vue fixe.
+    fn bench() -> (Document, Transform, ComponentId, ComponentId) {
+        let mut c = hydropneu_core::Circuit::new("essai");
+        let pump = c.add(ComponentKind::FixedPump.default_params(), GridPos::new(0, 0));
+        let tank = c.add(ComponentKind::Tank.default_params(), GridPos::new(12, 8));
+        let doc = Document::new(c);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let tf = Transform::of(rect, &View::default());
+        (doc, tf, pump, tank)
+    }
+
+    fn port_screen(doc: &Document, tf: &Transform, id: ComponentId, port: &str) -> Pos2 {
+        tf.to_screen(sym::port_world(doc.circuit.component(id).unwrap(), port).unwrap())
+    }
+
+    #[test]
+    fn a_wire_links_two_free_ports() {
+        let (mut doc, tf, pump, tank) = bench();
+        let from = port_screen(&doc, &tf, pump, "in") + vec2(2.0, -1.0);
+        let (port, _) = free_port_at(&doc, &tf, from).expect("orifice d'aspiration");
+        assert_eq!(port, PortRef::new(pump, "in"));
+        let to = port_screen(&doc, &tf, tank, "port");
+        finish_wire(&mut doc, &tf, WireStart::Port(port), to);
+        assert_eq!(doc.circuit.connections.len(), 1, "{:?}", doc.message);
+        assert!(doc.can_undo());
+        // Un orifice relié n'est plus « libre ».
+        assert!(free_port_at(&doc, &tf, from).is_none());
+        doc.undo();
+        assert!(doc.circuit.connections.is_empty());
+    }
+
+    #[test]
+    fn dropping_on_a_pipe_inserts_a_tee() {
+        let (mut doc, tf, pump, tank) = bench();
+        let to = port_screen(&doc, &tf, tank, "port");
+        finish_wire(&mut doc, &tf, WireStart::Port(PortRef::new(pump, "in")), to);
+        let pts = route(&doc, &doc.circuit.connections[0]).unwrap();
+        // Un deuxième réservoir, piqué au milieu du premier segment.
+        let other = doc
+            .circuit
+            .add(ComponentKind::Tank.default_params(), GridPos::new(-10, 10));
+        let mid = [(pts[0][0] + pts[1][0]) / 2.0, (pts[0][1] + pts[1][1]) / 2.0];
+        let hit = pipe_at(&doc, &tf, tf.to_screen(mid)).expect("conduite visée");
+        assert_eq!(hit.index, 0);
+        finish_wire(
+            &mut doc,
+            &tf,
+            WireStart::Port(PortRef::new(other, "port")),
+            tf.to_screen(mid),
+        );
+        let tees: Vec<_> = doc
+            .circuit
+            .components
+            .iter()
+            .filter(|c| c.kind() == ComponentKind::Tee)
+            .collect();
+        assert_eq!(tees.len(), 1, "{:?}", doc.message);
+        assert_eq!(doc.circuit.connections.len(), 3);
+        // Les trois voies du T sont reliées (seuls l'arbre et le refoulement de P1 restent libres).
+        let issues = doc.circuit.issues();
+        assert!(issues.iter().all(|i| i.to_string().starts_with("P1")), "{issues:?}");
+        // Le tracé de la conduite coupée passe toujours par les mêmes points.
+        let tee = tees[0].pos;
+        assert_eq!(hit.at, tee);
+    }
+
+    #[test]
+    fn a_pipe_can_be_tapped_towards_a_port() {
+        let (mut doc, tf, pump, tank) = bench();
+        let to = port_screen(&doc, &tf, tank, "port");
+        finish_wire(&mut doc, &tf, WireStart::Port(PortRef::new(pump, "in")), to);
+        let pts = route(&doc, &doc.circuit.connections[0]).unwrap();
+        let mid = [(pts[0][0] + pts[1][0]) / 2.0, (pts[0][1] + pts[1][1]) / 2.0];
+        let hit = pipe_at(&doc, &tf, tf.to_screen(mid)).unwrap();
+        let from = WireStart::Pipe {
+            index: hit.index,
+            at: hit.at,
+            before: hit.before,
+            after: hit.after,
+        };
+        let out = port_screen(&doc, &tf, pump, "out");
+        finish_wire(&mut doc, &tf, from, out);
+        assert_eq!(doc.circuit.connections.len(), 3, "{:?}", doc.message);
+    }
+
+    #[test]
+    fn a_wire_dropped_in_the_void_changes_nothing() {
+        let (mut doc, tf, pump, _) = bench();
+        let before = doc.circuit.clone();
+        finish_wire(&mut doc, &tf, WireStart::Port(PortRef::new(pump, "in")), pos2(5.0, 5.0));
+        assert_eq!(doc.circuit, before);
+        assert!(!doc.can_undo());
+        assert!(doc.message.as_deref().is_some_and(|m| m.contains("non tracée")));
+    }
+
+    #[test]
+    fn a_shaft_cannot_join_a_pipe() {
+        let (mut doc, tf, pump, tank) = bench();
+        let motor = doc
+            .circuit
+            .add(ComponentKind::ElectricMotor.default_params(), GridPos::new(-20, 0));
+        let to = port_screen(&doc, &tf, tank, "port");
+        finish_wire(&mut doc, &tf, WireStart::Port(PortRef::new(motor, "shaft")), to);
+        assert!(doc.circuit.connections.is_empty());
+        let _ = pump;
     }
 }

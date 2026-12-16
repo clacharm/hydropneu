@@ -247,6 +247,90 @@ impl Circuit {
         Some(self.components.remove(index))
     }
 
+    /// Coupe la conduite `index` par un raccord en T posé en `at` ; `before`
+    /// et `after` sont les points de passage de part et d'autre du T. Rend le
+    /// T, dont la voie 3 reste libre pour la nouvelle conduite.
+    pub fn insert_tee(
+        &mut self,
+        index: usize,
+        at: GridPos,
+        before: Vec<GridPos>,
+        after: Vec<GridPos>,
+    ) -> Option<ComponentId> {
+        let old = self.connections.get(index)?.clone();
+        if self.port_domain(&old.a).ok()? != PortDomain::Hydraulic {
+            return None;
+        }
+        let tee = self.add(Params::Tee, at);
+        self.connections[index] = Connection {
+            a: old.a,
+            b: PortRef::new(tee, "1"),
+            waypoints: before,
+        };
+        self.connections.push(Connection {
+            a: PortRef::new(tee, "2"),
+            b: old.b,
+            waypoints: after,
+        });
+        Some(tee)
+    }
+
+    /// Supprime la conduite `index`. Un raccord en T qui ne relie plus que
+    /// deux conduites est retiré et ses deux conduites n'en font plus qu'une ;
+    /// un T qui ne relie plus rien disparaît.
+    pub fn disconnect(&mut self, index: usize) -> Option<Connection> {
+        if index >= self.connections.len() {
+            return None;
+        }
+        let removed = self.connections.remove(index);
+        for end in [&removed.a, &removed.b] {
+            if self
+                .component(end.component)
+                .is_some_and(|c| c.kind() == ComponentKind::Tee)
+            {
+                self.simplify_tee(end.component);
+            }
+        }
+        Some(removed)
+    }
+
+    fn simplify_tee(&mut self, tee: ComponentId) {
+        let Some(pos) = self.component(tee).map(|c| c.pos) else {
+            return;
+        };
+        let ends: Vec<usize> = (0..self.connections.len())
+            .filter(|i| self.connections[*i].a.component == tee || self.connections[*i].b.component == tee)
+            .collect();
+        match ends.as_slice() {
+            [] => {
+                self.remove(tee);
+            }
+            [i, j] => {
+                // Chacune orientée vers le T, puis la seconde retournée.
+                let toward = |c: &Connection| {
+                    if c.b.component == tee {
+                        (c.a.clone(), c.waypoints.clone())
+                    } else {
+                        (c.b.clone(), c.waypoints.iter().rev().copied().collect())
+                    }
+                };
+                let (from, mut waypoints) = toward(&self.connections[*i]);
+                let (to, back) = toward(&self.connections[*j]);
+                waypoints.push(pos);
+                waypoints.extend(back.into_iter().rev());
+                let merged = Connection {
+                    a: from,
+                    b: to,
+                    waypoints,
+                };
+                self.connections[*i] = merged;
+                self.connections.remove(*j);
+                self.remove(tee);
+            }
+            _ => {}
+        }
+    }
+
     /// Efface les points de passage des conduites d'un composant (après un
     /// déplacement ou une rotation, elles sont retracées au plus court).
     pub fn reroute(&mut self, id: ComponentId) {
@@ -290,6 +374,85 @@ mod tests {
         let m = c.add(ComponentKind::ElectricMotor.default_params(), GridPos::new(0, 0));
         let p = c.add(ComponentKind::FixedPump.default_params(), GridPos::new(10, 0));
         (c, m, p)
+    }
+
+    /// Pompe P1 (sortie) reliée au réservoir R1 par une conduite coudée.
+    fn pipe() -> (Circuit, ComponentId, ComponentId) {
+        let mut c = Circuit::new("essai");
+        let p = c.add(ComponentKind::FixedPump.default_params(), GridPos::new(0, 0));
+        let t = c.add(ComponentKind::Tank.default_params(), GridPos::new(10, 10));
+        c.connect(
+            PortRef::new(p, "out"),
+            PortRef::new(t, "port"),
+            vec![GridPos::new(0, -6), GridPos::new(10, -6)],
+        )
+        .unwrap();
+        (c, p, t)
+    }
+
+    #[test]
+    fn a_tee_splits_a_pipe_and_merges_back() {
+        let (mut c, p, t) = pipe();
+        let original = c.connections[0].clone();
+        let tee = c
+            .insert_tee(
+                0,
+                GridPos::new(5, -6),
+                vec![GridPos::new(0, -6)],
+                vec![GridPos::new(10, -6)],
+            )
+            .unwrap();
+        assert_eq!(c.connections.len(), 2);
+        assert!(c.is_connected(&PortRef::new(tee, "1")) && c.is_connected(&PortRef::new(tee, "2")));
+        assert!(!c.is_connected(&PortRef::new(tee, "3")));
+        // Une troisième conduite sur la voie 3, puis on la retire : le T disparaît.
+        let tank2 = c.add(ComponentKind::Tank.default_params(), GridPos::new(5, 4));
+        c.connect(PortRef::new(tee, "3"), PortRef::new(tank2, "port"), Vec::new())
+            .unwrap();
+        let last = c.connections.len() - 1;
+        c.disconnect(last).unwrap();
+        assert!(c.component(tee).is_none());
+        assert_eq!(c.connections.len(), 1);
+        let merged = &c.connections[0];
+        assert_eq!((&merged.a, &merged.b), (&original.a, &original.b));
+        assert_eq!(
+            merged.waypoints,
+            [GridPos::new(0, -6), GridPos::new(5, -6), GridPos::new(10, -6)]
+        );
+        let _ = (p, t);
+    }
+
+    #[test]
+    fn merging_respects_the_direction_of_each_pipe() {
+        let (mut c, _, _) = pipe();
+        let tee = c
+            .insert_tee(
+                0,
+                GridPos::new(5, -6),
+                vec![GridPos::new(0, -6)],
+                vec![GridPos::new(10, -6)],
+            )
+            .unwrap();
+        // Retourne la seconde moitié : la fusion doit rester dans l'ordre.
+        let k = c.connections.iter().position(|k| k.a.component == tee).unwrap();
+        let conn = &mut c.connections[k];
+        std::mem::swap(&mut conn.a, &mut conn.b);
+        conn.waypoints.reverse();
+        let lonely = c.add(ComponentKind::Tank.default_params(), GridPos::new(5, 4));
+        c.connect(PortRef::new(lonely, "port"), PortRef::new(tee, "3"), Vec::new())
+            .unwrap();
+        c.disconnect(c.connections.len() - 1).unwrap();
+        let w = &c.connections[0].waypoints;
+        assert_eq!(w, &[GridPos::new(0, -6), GridPos::new(5, -6), GridPos::new(10, -6)]);
+    }
+
+    #[test]
+    fn a_shaft_is_not_split() {
+        let (mut c, m, p) = pump_and_motor();
+        c.connect(PortRef::new(m, "shaft"), PortRef::new(p, "shaft"), Vec::new())
+            .unwrap();
+        assert!(c.insert_tee(0, GridPos::new(5, 0), Vec::new(), Vec::new()).is_none());
+        assert_eq!(c.components.len(), 2);
     }
 
     #[test]

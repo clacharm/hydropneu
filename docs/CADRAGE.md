@@ -536,7 +536,11 @@ Réglé le 16/12/2026 :
    selon la pression, tiges animées, mesures dans les propriétés.
    Constantes non réglables (Cd, sections des clapets, volumes de conduite,
    frottements) : `sim/laws.rs`.
-4. Éditeur de schéma (poser, relier, paramétrer) et montage 1 jouable.
+4. **Fait (16/12/2026)** — Éditeur de schéma : tracé des conduites à la souris
+   (orifice libre → orifice libre, ou piquage sur une conduite existante avec
+   pose automatique d'un T), sélection et suppression d'une conduite (le T
+   devenu inutile est retiré et les deux conduites refondues), orifices libres
+   signalés, mesures sur la conduite sélectionnée. Montage 1 jouable.
 5. Limiteur et régulateur de débit (montage 2), vérins en parallèle et
    séquencement (montage 3).
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

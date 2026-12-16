@@ -145,7 +145,10 @@ impl HydroPneuApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     workspace_card(ui, &pal);
-                    let selection = self.docs.get(self.active).is_some_and(|d| d.selection.is_some());
+                    let selection = self
+                        .docs
+                        .get(self.active)
+                        .is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
                     if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection, sim) {
                         actions.push(a);
                     }
@@ -198,6 +201,9 @@ impl HydroPneuApp {
             });
 
         self.report_window(ctx, &pal);
+        if let Some(msg) = self.doc().and_then(|d| d.message.take()) {
+            self.status = msg;
+        }
 
         for a in actions {
             self.run(a, ctx);
@@ -525,8 +531,14 @@ impl HydroPneuApp {
             Action::Delete => {
                 if let Some(id) = doc.selection.take() {
                     doc.checkpoint();
+                    doc.pipe = None;
                     if let Some(c) = doc.circuit.remove(id) {
                         self.status = format!("{} supprimé (Ctrl Z pour annuler).", c.tag);
+                    }
+                } else if let Some(i) = doc.pipe.take() {
+                    doc.checkpoint();
+                    if doc.circuit.disconnect(i).is_some() {
+                        self.status = "Conduite supprimée (Ctrl Z pour annuler).".to_owned();
                     }
                 }
             }

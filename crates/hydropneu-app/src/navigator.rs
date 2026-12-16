@@ -170,7 +170,16 @@ pub fn show_properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option
 
 fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> {
     let Some(id) = doc.selection else {
+        if let Some(i) = doc.pipe {
+            return pipe_properties(ui, pal, doc, i);
+        }
         ui.label(dim(pal, "Cliquer un composant pour voir et régler ses paramètres."));
+        ui.add_space(6.0);
+        ui.label(dim(
+            pal,
+            "Tracer une conduite : glisser d'un orifice libre (cercle) vers un autre, \
+             ou vers une conduite pour la piquer avec un T.",
+        ));
         return None;
     };
     let lines = derived(&doc.circuit, id);
@@ -248,6 +257,59 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             action = Some(Action::Delete);
         }
     });
+    action
+}
+
+/// Extrémité d'une conduite : « P1 · refoulement ».
+fn port_label(circuit: &Circuit, port: &PortRef) -> String {
+    circuit.component(port.component).map_or_else(String::new, |c| {
+        let label = c.kind().port(&port.port).map_or(port.port.as_str(), |p| p.label);
+        format!("{} · {label}", c.tag)
+    })
+}
+
+/// Conduite sélectionnée : extrémités, mesures, suppression.
+fn pipe_properties(ui: &mut Ui, pal: &Palette, doc: &Document, index: usize) -> Option<Action> {
+    let conn = doc.circuit.connections.get(index)?;
+    ui.label(RichText::new("Conduite").strong());
+    ui.add_space(4.0);
+    egui::Grid::new("hp_conduite")
+        .num_columns(2)
+        .spacing([12.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(dim(pal, "De"));
+            ui.label(port_label(&doc.circuit, &conn.a));
+            ui.end_row();
+            ui.label(dim(pal, "Vers"));
+            ui.label(port_label(&doc.circuit, &conn.b));
+            ui.end_row();
+            if let Some(run) = &doc.run {
+                if let Some(bar) = run.engine.pressure_bar(&doc.circuit, &conn.a) {
+                    ui.label(dim(pal, "Pression"));
+                    ui.label(
+                        RichText::new(format!("{} bar", crate::simulation::fr(bar, 2)))
+                            .monospace()
+                            .color(pal.accent),
+                    );
+                    ui.end_row();
+                }
+                // Débit sortant de l'extrémité « De » vers la conduite.
+                if let Some(q) = run.engine.flow_lpm(&doc.circuit, &conn.a) {
+                    ui.label(dim(pal, "Débit"));
+                    ui.label(
+                        RichText::new(format!("{} L/min", crate::simulation::fr(-q, 2)))
+                            .monospace()
+                            .color(pal.accent),
+                    );
+                    ui.end_row();
+                }
+            }
+        });
+    ui.add_space(8.0);
+    let mut action = None;
+    if ui.button("🗑  Supprimer la conduite").clicked() {
+        action = Some(Action::Delete);
+    }
     action
 }
 

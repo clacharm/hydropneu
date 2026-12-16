@@ -18,6 +18,10 @@ manœuvre des distributeurs au clic. Ouverture des montages `.hpn` et des
 fichiers Hydro+Pneu `.h+p` (menu, Ctrl O ou glisser-déposer), enregistrement
 `.hpn`, export du schéma en SVG.
 
+Tracer une conduite : glisser d'un orifice libre (petit cercle) vers un autre,
+ou vers une conduite pour la piquer (un T est posé). Cliquer une conduite la
+sélectionne (Suppr pour l'effacer).
+
 Étape 3 : simulation (onglet Simulation ou barre flottante, Espace pour
 démarrer / mettre en pause). Les distributeurs se manœuvrent au clic pendant
 la simulation ; conduites colorées selon la pression, tiges animées, mesures

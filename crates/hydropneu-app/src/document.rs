@@ -1,10 +1,25 @@
 //! Document ouvert : circuit, vue, sélection, historique.
 
 use egui::{Rect, Vec2};
-use hydropneu_core::{Circuit, ComponentId, GridPos};
+use hydropneu_core::{Circuit, ComponentId, GridPos, PortRef};
+
+/// Départ d'une conduite en cours de tracé.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WireStart {
+    /// Un orifice libre.
+    Port(PortRef),
+    /// Un point d'une conduite existante (un T y sera posé), avec les points
+    /// de passage de part et d'autre.
+    Pipe {
+        index: usize,
+        at: GridPos,
+        before: Vec<GridPos>,
+        after: Vec<GridPos>,
+    },
+}
 
 /// Glissement en cours sur le schéma.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Drag {
     #[default]
     None,
@@ -14,6 +29,11 @@ pub enum Drag {
         start: GridPos,
         origin: [f32; 2],
         moved: bool,
+    },
+    /// Tracé d'une conduite : départ, point visé (repère du schéma).
+    Wire {
+        from: WireStart,
+        to: [f32; 2],
     },
 }
 
@@ -42,11 +62,15 @@ pub struct Document {
     pub circuit: Circuit,
     pub view: View,
     pub selection: Option<ComponentId>,
+    /// Conduite sélectionnée (indice dans `circuit.connections`).
+    pub pipe: Option<usize>,
     pub hovered: Option<ComponentId>,
     pub dirty: bool,
     /// Fichier .hpn d'où vient le document, ou où il a été enregistré.
     pub path: Option<std::path::PathBuf>,
     pub drag: Drag,
+    /// Message pour la barre d'état (résultat d'un tracé de conduite…).
+    pub message: Option<String>,
     /// Simulation en cours (arrêtée : rien).
     pub run: Option<crate::simulation::Run>,
     undo: Vec<Circuit>,
@@ -61,10 +85,12 @@ impl Document {
             circuit,
             view: View::default(),
             selection: None,
+            pipe: None,
             hovered: None,
             dirty: false,
             path: None,
             drag: Drag::None,
+            message: None,
             run: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -109,6 +135,7 @@ impl Document {
     }
 
     fn after_history(&mut self) {
+        self.pipe = None;
         if let Some(id) = self.selection {
             if self.circuit.component(id).is_none() {
                 self.selection = None;

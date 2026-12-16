@@ -242,7 +242,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<A
             *action = Some(Action::Mirror);
         }
         if ribbon_button(ui, pal, "Supprimer", selection, glyph_icon("🗑", pal.text))
-            .on_hover_text("Supprimer le composant (Suppr)")
+            .on_hover_text("Supprimer le composant ou la conduite sélectionnés (Suppr)")
             .clicked()
         {
             *action = Some(Action::Delete);
