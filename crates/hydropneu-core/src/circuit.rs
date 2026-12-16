@@ -1,0 +1,356 @@
+//! Circuit : composants placés sur une grille et liaisons entre orifices.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::{ComponentKind, Params, PortDomain};
+
+/// Identifiant d'un composant, stable dans un circuit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ComponentId(pub u32);
+
+/// Position sur la grille du schéma (une unité = un pas de grille).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GridPos {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl GridPos {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// Orientation d'un composant, par quarts de tour dans le sens horaire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Rotation {
+    #[default]
+    R0,
+    R90,
+    R180,
+    R270,
+}
+
+impl Rotation {
+    pub fn next(self) -> Self {
+        match self {
+            Rotation::R0 => Rotation::R90,
+            Rotation::R90 => Rotation::R180,
+            Rotation::R180 => Rotation::R270,
+            Rotation::R270 => Rotation::R0,
+        }
+    }
+
+    pub fn quarter_turns(self) -> u8 {
+        match self {
+            Rotation::R0 => 0,
+            Rotation::R90 => 1,
+            Rotation::R180 => 2,
+            Rotation::R270 => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: ComponentId,
+    /// Repère affiché sur le schéma (P1, VDE1…).
+    pub tag: String,
+    pub pos: GridPos,
+    #[serde(default)]
+    pub rotation: Rotation,
+    pub params: Params,
+}
+
+impl Component {
+    pub fn kind(&self) -> ComponentKind {
+        self.params.kind()
+    }
+}
+
+/// Un orifice d'un composant.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PortRef {
+    pub component: ComponentId,
+    pub port: String,
+}
+
+impl PortRef {
+    pub fn new(component: ComponentId, port: &str) -> Self {
+        Self {
+            component,
+            port: port.to_owned(),
+        }
+    }
+}
+
+/// Conduite (ou liaison mécanique) entre deux orifices, avec ses points de passage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Connection {
+    pub a: PortRef,
+    pub b: PortRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<GridPos>,
+}
+
+/// Liaison d'un orifice vers un port d'un autre moteur (ELEN, ENER).
+/// Réservé pour les montages mixtes : docs/CADRAGE.md §3.6.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CouplingLink {
+    pub port: PortRef,
+    /// Module ELEXIA qui calcule l'autre côté (`elen`, `ener`…).
+    pub module: String,
+    /// Nom du port de couplage côté module.
+    pub remote: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Circuit {
+    pub name: String,
+    pub components: Vec<Component>,
+    pub connections: Vec<Connection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub couplings: Vec<CouplingLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CircuitError {
+    UnknownComponent(ComponentId),
+    UnknownPort { tag: String, port: String },
+    DomainMismatch,
+    PortInUse { tag: String, port: String },
+    SamePort,
+}
+
+impl fmt::Display for CircuitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CircuitError::UnknownComponent(id) => write!(f, "composant inconnu (n° {})", id.0),
+            CircuitError::UnknownPort { tag, port } => write!(f, "{tag} n'a pas d'orifice « {port} »"),
+            CircuitError::DomainMismatch => f.write_str("on ne relie pas une conduite à un arbre"),
+            CircuitError::PortInUse { tag, port } => {
+                write!(f, "l'orifice {port} de {tag} est déjà relié (utiliser un raccord en T)")
+            }
+            CircuitError::SamePort => f.write_str("un orifice ne se relie pas à lui-même"),
+        }
+    }
+}
+
+impl std::error::Error for CircuitError {}
+
+/// Défaut repéré par la vérification du schéma.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Issue {
+    FreePort { tag: String, port: &'static str },
+    NoTank,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Issue::FreePort { tag, port } => write!(f, "{tag} : orifice libre ({port})"),
+            Issue::NoTank => f.write_str("le circuit n'a pas de réservoir"),
+        }
+    }
+}
+
+impl Circuit {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Ajoute un composant avec le prochain repère libre de sa nature.
+    pub fn add(&mut self, params: Params, pos: GridPos) -> ComponentId {
+        let id = ComponentId(self.components.iter().map(|c| c.id.0 + 1).max().unwrap_or(1));
+        let tag = self.next_tag(params.kind().tag_prefix());
+        self.components.push(Component {
+            id,
+            tag,
+            pos,
+            rotation: Rotation::R0,
+            params,
+        });
+        id
+    }
+
+    fn next_tag(&self, prefix: &str) -> String {
+        let n = self
+            .components
+            .iter()
+            .filter_map(|c| c.tag.strip_prefix(prefix)?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("{prefix}{}", n + 1)
+    }
+
+    pub fn component(&self, id: ComponentId) -> Option<&Component> {
+        self.components.iter().find(|c| c.id == id)
+    }
+
+    pub fn component_mut(&mut self, id: ComponentId) -> Option<&mut Component> {
+        self.components.iter_mut().find(|c| c.id == id)
+    }
+
+    fn port_domain(&self, r: &PortRef) -> Result<PortDomain, CircuitError> {
+        let c = self
+            .component(r.component)
+            .ok_or(CircuitError::UnknownComponent(r.component))?;
+        c.kind()
+            .port(&r.port)
+            .map(|p| p.domain)
+            .ok_or_else(|| CircuitError::UnknownPort {
+                tag: c.tag.clone(),
+                port: r.port.clone(),
+            })
+    }
+
+    pub fn is_connected(&self, r: &PortRef) -> bool {
+        self.connections.iter().any(|c| &c.a == r || &c.b == r)
+    }
+
+    /// Relie deux orifices libres de même domaine.
+    pub fn connect(&mut self, a: PortRef, b: PortRef, waypoints: Vec<GridPos>) -> Result<(), CircuitError> {
+        if a == b {
+            return Err(CircuitError::SamePort);
+        }
+        if self.port_domain(&a)? != self.port_domain(&b)? {
+            return Err(CircuitError::DomainMismatch);
+        }
+        for r in [&a, &b] {
+            if self.is_connected(r) {
+                let tag = self.component(r.component).map(|c| c.tag.clone()).unwrap_or_default();
+                return Err(CircuitError::PortInUse {
+                    tag,
+                    port: r.port.clone(),
+                });
+            }
+        }
+        self.connections.push(Connection { a, b, waypoints });
+        Ok(())
+    }
+
+    /// Retire un composant et tout ce qui y est relié.
+    pub fn remove(&mut self, id: ComponentId) -> Option<Component> {
+        let index = self.components.iter().position(|c| c.id == id)?;
+        self.connections.retain(|c| c.a.component != id && c.b.component != id);
+        self.couplings.retain(|c| c.port.component != id);
+        Some(self.components.remove(index))
+    }
+
+    /// Efface les points de passage des conduites d'un composant (après un
+    /// déplacement ou une rotation, elles sont retracées au plus court).
+    pub fn reroute(&mut self, id: ComponentId) {
+        for c in &mut self.connections {
+            if c.a.component == id || c.b.component == id {
+                c.waypoints.clear();
+            }
+        }
+    }
+
+    /// Vérification du schéma avant simulation.
+    pub fn issues(&self) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for c in &self.components {
+            for p in c.kind().ports() {
+                if !self.is_connected(&PortRef::new(c.id, p.id)) {
+                    issues.push(Issue::FreePort {
+                        tag: c.tag.clone(),
+                        port: p.label,
+                    });
+                }
+            }
+        }
+        let hydraulic = self
+            .components
+            .iter()
+            .any(|c| c.kind().ports().iter().any(|p| p.domain == PortDomain::Hydraulic));
+        if hydraulic && !self.components.iter().any(|c| c.kind() == ComponentKind::Tank) {
+            issues.push(Issue::NoTank);
+        }
+        issues
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pump_and_motor() -> (Circuit, ComponentId, ComponentId) {
+        let mut c = Circuit::new("essai");
+        let m = c.add(ComponentKind::ElectricMotor.default_params(), GridPos::new(0, 0));
+        let p = c.add(ComponentKind::FixedPump.default_params(), GridPos::new(10, 0));
+        (c, m, p)
+    }
+
+    #[test]
+    fn tags_are_numbered_per_kind() {
+        let mut c = Circuit::new("essai");
+        c.add(Params::Tank, GridPos::default());
+        c.add(Params::Tank, GridPos::default());
+        c.add(Params::Tee, GridPos::default());
+        let tags: Vec<_> = c.components.iter().map(|c| c.tag.as_str()).collect();
+        assert_eq!(tags, ["R1", "R2", "T1"]);
+    }
+
+    #[test]
+    fn tag_numbering_skips_removed_gaps_upwards() {
+        let mut c = Circuit::new("essai");
+        let r1 = c.add(Params::Tank, GridPos::default());
+        c.add(Params::Tank, GridPos::default());
+        c.remove(r1);
+        c.add(Params::Tank, GridPos::default());
+        assert_eq!(c.components.last().map(|c| c.tag.as_str()), Some("R3"));
+    }
+
+    #[test]
+    fn connect_checks_domains_and_ports() {
+        let (mut c, m, p) = pump_and_motor();
+        assert_eq!(
+            c.connect(PortRef::new(m, "shaft"), PortRef::new(p, "out"), vec![]),
+            Err(CircuitError::DomainMismatch)
+        );
+        assert!(matches!(
+            c.connect(PortRef::new(m, "nope"), PortRef::new(p, "shaft"), vec![]),
+            Err(CircuitError::UnknownPort { .. })
+        ));
+        c.connect(PortRef::new(m, "shaft"), PortRef::new(p, "shaft"), vec![])
+            .unwrap();
+        assert!(matches!(
+            c.connect(PortRef::new(p, "shaft"), PortRef::new(m, "shaft"), vec![]),
+            Err(CircuitError::PortInUse { .. })
+        ));
+    }
+
+    #[test]
+    fn remove_drops_connections() {
+        let (mut c, m, p) = pump_and_motor();
+        c.connect(PortRef::new(m, "shaft"), PortRef::new(p, "shaft"), vec![])
+            .unwrap();
+        c.remove(m);
+        assert!(c.connections.is_empty());
+        assert_eq!(c.components.len(), 1);
+    }
+
+    #[test]
+    fn issues_report_free_ports_and_missing_tank() {
+        let (c, _, _) = pump_and_motor();
+        let issues = c.issues();
+        assert!(issues.contains(&Issue::NoTank));
+        assert_eq!(issues.iter().filter(|i| matches!(i, Issue::FreePort { .. })).count(), 4);
+    }
+
+    #[test]
+    fn rotation_cycles() {
+        let mut r = Rotation::R0;
+        for _ in 0..4 {
+            r = r.next();
+        }
+        assert_eq!(r, Rotation::R0);
+    }
+}

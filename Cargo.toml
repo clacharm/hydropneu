@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/elexia-cosim",
+    "crates/hydropneu-core",
+    "crates/hydropneu-symbols",
+    "crates/hydropneu-format",
+    "crates/hydropneu-ui",
+    "crates/hydropneu-app",
+]
+
+# Mêmes réglages qu'ELEXIA (édition, egui/eframe 0.33) : le module doit pouvoir
+# entrer tel quel dans le workspace d'ELEXIA (docs/CADRAGE.md §5.3).
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+egui = "0.33"
+eframe = "0.33"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement"] }
+
+elexia-cosim = { path = "crates/elexia-cosim" }
+hydropneu-core = { path = "crates/hydropneu-core" }
+hydropneu-symbols = { path = "crates/hydropneu-symbols" }
+hydropneu-format = { path = "crates/hydropneu-format" }
+hydropneu-ui = { path = "crates/hydropneu-ui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 2
+
+[profile.release.package."*"]
+opt-level = 2

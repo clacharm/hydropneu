@@ -1,0 +1,16 @@
+# Documents sources (sujets de TP, captures du logiciel d'origine) : non suivis
+/Source/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Web (trunk / wasm)
+dist/
+/pkg/
+
+# Systeme et editeurs
+.DS_Store
+.idea/
+.vscode/
+*.swp

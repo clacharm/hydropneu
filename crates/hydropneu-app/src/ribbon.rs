@@ -1,0 +1,303 @@
+//! Ruban : onglets, groupes de commandes, recherche de commandes.
+
+use egui::{vec2, Align, Align2, FontId, Id, Key, Layout, Painter, Rect, RichText, Stroke, Ui};
+use hydropneu_core::{ComponentKind, Family};
+use hydropneu_ui::widgets::{card, group_label, ribbon_button, ribbon_tab, vertical_rule};
+use hydropneu_ui::Palette;
+
+use crate::canvas::paint_symbol_icon;
+use crate::Action;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RibbonTab {
+    #[default]
+    Schema,
+    Simulation,
+    Measures,
+    View,
+}
+
+impl RibbonTab {
+    const ALL: [RibbonTab; 4] = [
+        RibbonTab::Schema,
+        RibbonTab::Simulation,
+        RibbonTab::Measures,
+        RibbonTab::View,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            RibbonTab::Schema => "Schéma",
+            RibbonTab::Simulation => "Simulation",
+            RibbonTab::Measures => "Mesures",
+            RibbonTab::View => "Vue",
+        }
+    }
+}
+
+/// Toutes les commandes, pour la recherche.
+pub fn commands() -> Vec<(String, Action)> {
+    let mut list: Vec<(String, Action)> = ComponentKind::ALL
+        .iter()
+        .map(|k| (format!("Insérer : {}", k.label()), Action::Insert(*k)))
+        .collect();
+    list.extend(
+        [
+            ("Rotation du composant (R)", Action::Rotate),
+            ("Supprimer le composant (Suppr)", Action::Delete),
+            ("Annuler (Ctrl Z)", Action::Undo),
+            ("Rétablir (Ctrl Y)", Action::Redo),
+            ("Ajuster la vue (F)", Action::Fit),
+            ("Zoom avant", Action::ZoomIn),
+            ("Zoom arrière", Action::ZoomOut),
+            ("Thème clair / sombre", Action::ToggleTheme),
+            ("Vérifier le schéma", Action::Check),
+            ("Nouveau montage", Action::NewDocument),
+            ("Ouvrir l'exemple : montage 1", Action::OpenExample),
+            ("Copier le montage (.hpn)", Action::CopyHpn),
+        ]
+        .map(|(l, a)| (l.to_owned(), a)),
+    );
+    list
+}
+
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'à' | 'â' => 'a',
+            'î' | 'ï' => 'i',
+            'ô' => 'o',
+            'û' | 'ù' => 'u',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+/// Commandes dont le libellé contient tous les mots tapés (sans accents ni casse).
+pub fn search(query: &str) -> Vec<(String, Action)> {
+    let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    commands()
+        .into_iter()
+        .filter(|(label, _)| {
+            let l = fold(label);
+            words.iter().all(|w| l.contains(w.as_str()))
+        })
+        .collect()
+}
+
+fn glyph_icon(glyph: &'static str, color: egui::Color32) -> impl FnOnce(&Painter, Rect) {
+    move |p, r| {
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(24.0),
+            color,
+        );
+    }
+}
+
+/// Cadran d'instrument (manomètre, débitmètre…) avec une lettre.
+fn gauge_icon(letter: &'static str, pal: Palette) -> impl FnOnce(&Painter, Rect) {
+    move |p, r| {
+        p.circle_stroke(r.center(), 12.0, Stroke::new(1.6_f32, pal.text_dim));
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            letter,
+            FontId::proportional(14.0),
+            pal.text_dim,
+        );
+    }
+}
+
+/// Un groupe du ruban : boutons sur une ligne, libellé centré dessous.
+fn group(ui: &mut Ui, pal: &Palette, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui);
+        });
+        let w = row.response.rect.width();
+        ui.allocate_ui_with_layout(vec2(w, 16.0), Layout::top_down(Align::Center), |ui| {
+            group_label(ui, pal, &format!("{label} ⏷"));
+        });
+    });
+    vertical_rule(ui, pal, 92.0);
+}
+
+fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<Action>) {
+    for family in Family::ALL {
+        group(ui, pal, family.label(), |ui| {
+            for kind in ComponentKind::ALL.iter().filter(|k| k.family() == family) {
+                let p = *pal;
+                let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
+                    paint_symbol_icon(painter, rect, *kind, &p);
+                });
+                if resp.on_hover_text(format!("Insérer : {}", kind.label())).clicked() {
+                    *action = Some(Action::Insert(*kind));
+                }
+            }
+        });
+    }
+    group(ui, pal, "Disposer", |ui| {
+        if ribbon_button(ui, pal, "Rotation", selection, glyph_icon("⟳", pal.text))
+            .on_hover_text("Tourner d'un quart de tour (R)")
+            .clicked()
+        {
+            *action = Some(Action::Rotate);
+        }
+        if ribbon_button(ui, pal, "Supprimer", selection, glyph_icon("🗑", pal.text))
+            .on_hover_text("Supprimer le composant (Suppr)")
+            .clicked()
+        {
+            *action = Some(Action::Delete);
+        }
+    });
+}
+
+fn simulation_tab(ui: &mut Ui, pal: &Palette, action: &mut Option<Action>) {
+    const SOON: &str = "Le moteur de calcul arrive à l'étape 3 (docs/CADRAGE.md §7)";
+    group(ui, pal, "Exécuter", |ui| {
+        for (label, glyph) in [("Démarrer", "▶"), ("Pause", "⏸"), ("Pas à pas", "⏭"), ("Arrêt", "⏹")] {
+            ribbon_button(ui, pal, label, false, glyph_icon(glyph, pal.text_dim)).on_hover_text(SOON);
+        }
+    });
+    group(ui, pal, "Contrôle", |ui| {
+        if ribbon_button(ui, pal, "Vérifier\nle schéma", true, glyph_icon("✔", pal.ok))
+            .on_hover_text("Orifices libres, réservoir manquant…")
+            .clicked()
+        {
+            *action = Some(Action::Check);
+        }
+    });
+}
+
+fn measures_tab(ui: &mut Ui, pal: &Palette) {
+    const SOON: &str = "Les instruments arrivent avec le moteur de calcul";
+    group(ui, pal, "Instruments", |ui| {
+        for (label, letter) in [
+            ("Manomètre", "p"),
+            ("Débitmètre", "Q"),
+            ("Tachymètre", "n"),
+            ("Wattmètre", "W"),
+        ] {
+            ribbon_button(ui, pal, label, false, gauge_icon(letter, *pal)).on_hover_text(SOON);
+        }
+    });
+    group(ui, pal, "Courbes", |ui| {
+        ribbon_button(ui, pal, "Tracé\ntemporel", false, glyph_icon("📈", pal.text_dim)).on_hover_text(SOON);
+    });
+}
+
+fn view_tab(ui: &mut Ui, pal: &Palette, action: &mut Option<Action>) {
+    group(ui, pal, "Cadrage", |ui| {
+        for (label, glyph, a) in [
+            ("Ajuster", "⛶", Action::Fit),
+            ("Zoom avant", "+", Action::ZoomIn),
+            ("Zoom arrière", "−", Action::ZoomOut),
+        ] {
+            if ribbon_button(ui, pal, label, true, glyph_icon(glyph, pal.text)).clicked() {
+                *action = Some(a);
+            }
+        }
+    });
+    group(ui, pal, "Apparence", |ui| {
+        if ribbon_button(ui, pal, "Thème\nclair / sombre", true, glyph_icon("🌗", pal.text)).clicked() {
+            *action = Some(Action::ToggleTheme);
+        }
+    });
+}
+
+/// Carte du ruban : onglets et recherche, puis groupes de l'onglet actif.
+pub fn show(ui: &mut Ui, pal: &Palette, tab: &mut RibbonTab, query: &mut String, selection: bool) -> Option<Action> {
+    let mut action = None;
+    // La carte hérite de la disposition horizontale du parent : on empile ici.
+    card(pal).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                for t in RibbonTab::ALL {
+                    if ribbon_tab(ui, pal, t.label(), *tab == t).clicked() {
+                        *tab = t;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let edit = egui::TextEdit::singleline(query)
+                        .hint_text("🔍  Rechercher des commandes")
+                        .desired_width(260.0)
+                        .margin(vec2(10.0, 6.0));
+                    let resp = ui.add(edit);
+                    let matches = search(query);
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        if let Some((_, a)) = matches.first() {
+                            action = Some(*a);
+                            query.clear();
+                        }
+                    }
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        query.clear();
+                    }
+                    if !matches.is_empty() && (resp.has_focus() || resp.lost_focus()) {
+                        egui::Area::new(Id::new("hp_recherche"))
+                            .fixed_pos(resp.rect.left_bottom() + vec2(0.0, 6.0))
+                            .order(egui::Order::Foreground)
+                            .show(ui.ctx(), |ui| {
+                                card(pal).stroke(Stroke::new(1.0_f32, pal.border)).show(ui, |ui| {
+                                    ui.set_width(resp.rect.width() + 60.0);
+                                    for (label, a) in matches.iter().take(8) {
+                                        let b = egui::Button::new(RichText::new(label).color(pal.text))
+                                            .frame(false)
+                                            .min_size(vec2(ui.available_width(), 24.0));
+                                        if ui.add(b).clicked() {
+                                            action = Some(*a);
+                                            query.clear();
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                match tab {
+                    RibbonTab::Schema => schema_tab(ui, pal, selection, &mut action),
+                    RibbonTab::Simulation => simulation_tab(ui, pal, &mut action),
+                    RibbonTab::Measures => measures_tab(ui, pal),
+                    RibbonTab::View => view_tab(ui, pal, &mut action),
+                }
+            });
+        })
+    });
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let found = search("verin");
+        assert!(found
+            .iter()
+            .any(|(_, a)| *a == Action::Insert(ComponentKind::DoubleActingCylinder)));
+        assert!(search("THEME").iter().any(|(_, a)| *a == Action::ToggleTheme));
+    }
+
+    #[test]
+    fn search_needs_every_word() {
+        let found = search("insérer pompe");
+        assert_eq!(found.len(), 1);
+        assert!(search("pompe zzz").is_empty());
+        assert!(search("   ").is_empty());
+    }
+}

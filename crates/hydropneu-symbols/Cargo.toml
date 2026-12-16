@@ -1,0 +1,12 @@
+[package]
+name = "hydropneu-symbols"
+description = "Symboles ISO 1219 d'HYDROPNEU en primitives vectorielles, indépendantes du rendu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hydropneu-core.workspace = true
+
+[lints]
+workspace = true

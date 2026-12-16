@@ -1,0 +1,19 @@
+//! Modèle de circuit et moteur de calcul d'HYDROPNEU.
+//!
+//! Cette crate n'a aucune dépendance d'interface : elle est appelée par
+//! l'application (`hydropneu-app`), et pourra l'être par le lanceur ELEXIA ou
+//! un moteur WebAssembly. Voir `docs/CADRAGE.md` §3.
+//!
+//! Les paramètres des composants sont saisis dans les unités de l'atelier
+//! (bar, L/min, cm³/tr, mm) ; le solveur travaillera en SI (module [`units`]).
+
+pub mod calc;
+pub mod catalog;
+pub mod circuit;
+pub mod examples;
+pub mod units;
+
+pub use catalog::{ComponentKind, Family, Field, Params, PortDomain, PortSpec, ValvePosition};
+pub use circuit::{
+    Circuit, CircuitError, Component, ComponentId, Connection, CouplingLink, GridPos, Issue, PortRef, Rotation,
+};

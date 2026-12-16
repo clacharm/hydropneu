@@ -1,0 +1,143 @@
+//! Document ouvert : circuit, vue, sélection, historique.
+
+use egui::{Rect, Vec2};
+use hydropneu_core::{Circuit, ComponentId, GridPos};
+
+/// Glissement en cours sur le schéma.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Drag {
+    #[default]
+    None,
+    Pan,
+    Move {
+        id: ComponentId,
+        start: GridPos,
+        origin: [f32; 2],
+        moved: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    /// Décalage du centre du schéma par rapport au centre de la zone (px).
+    pub offset: Vec2,
+    pub zoom: f32,
+    /// Ajuster la vue à la prochaine image (la taille de la zone est connue au dessin).
+    pub fit_pending: bool,
+    pub canvas_rect: Rect,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            offset: Vec2::ZERO,
+            zoom: 1.0,
+            fit_pending: true,
+            canvas_rect: Rect::NOTHING,
+        }
+    }
+}
+
+pub struct Document {
+    pub circuit: Circuit,
+    pub view: View,
+    pub selection: Option<ComponentId>,
+    pub hovered: Option<ComponentId>,
+    pub dirty: bool,
+    pub drag: Drag,
+    undo: Vec<Circuit>,
+    redo: Vec<Circuit>,
+}
+
+const HISTORY: usize = 200;
+
+impl Document {
+    pub fn new(circuit: Circuit) -> Self {
+        Self {
+            circuit,
+            view: View::default(),
+            selection: None,
+            hovered: None,
+            dirty: false,
+            drag: Drag::None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    /// À appeler juste avant une modification du circuit.
+    pub fn checkpoint(&mut self) {
+        self.checkpoint_from(self.circuit.clone());
+    }
+
+    /// Comme [`Self::checkpoint`], avec l'état d'avant pris plus tôt dans l'image.
+    pub fn checkpoint_from(&mut self, before: Circuit) {
+        self.undo.push(before);
+        if self.undo.len() > HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(previous) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.circuit, previous));
+            self.after_history();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.circuit, next));
+            self.after_history();
+        }
+    }
+
+    fn after_history(&mut self) {
+        if let Some(id) = self.selection {
+            if self.circuit.component(id).is_none() {
+                self.selection = None;
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hydropneu_core::{examples::montage1, Params};
+
+    #[test]
+    fn undo_redo() {
+        let mut d = Document::new(montage1());
+        let before = d.circuit.clone();
+        d.checkpoint();
+        d.circuit.add(Params::Tank, GridPos::new(0, 0));
+        let after = d.circuit.clone();
+        d.undo();
+        assert_eq!(d.circuit, before);
+        d.redo();
+        assert_eq!(d.circuit, after);
+        assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn undo_clears_dangling_selection() {
+        let mut d = Document::new(montage1());
+        d.checkpoint();
+        let id = d.circuit.add(Params::Tank, GridPos::new(0, 0));
+        d.selection = Some(id);
+        d.undo();
+        assert_eq!(d.selection, None);
+    }
+}

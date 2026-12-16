@@ -1,0 +1,12 @@
+[package]
+name = "hydropneu-ui"
+description = "Style d'HYDROPNEU sur egui (inspiré de SolidCraft) : thèmes, ruban, onglets, panneaux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+
+[lints]
+workspace = true

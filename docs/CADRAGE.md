@@ -1,0 +1,490 @@
+# Cadrage — simulateur hydraulique et pneumatique
+
+Version 0.2 — 16/12/2026. Document de travail.
+
+Références (dossier `Source/`, non suivi par git) :
+
+- `TP analyse de cablage hydraulique v4.01.pdf` : TP1 BUT GMP S4, 14 pages ;
+- `Circuits/` : les 2 circuits fournis aux étudiants pendant le TP ;
+- `Montages/` : 9 montages Hydro+Pneu (circuit de base, vérins en parallèle
+  équilibrés / déséquilibrés / séquencement strict, réglage de vitesse par
+  limiteur de débit avec ou sans charge, charge motrice, régulateur de débit).
+- `Correction/` : 8 montages corrigés de la version « pince » du TP (pince
+  seule, instrumentée, avec charge ; limiteur de débit à l'admission et au
+  refoulement ; régulateur de débit à l'admission, au refoulement, charge
+  motrice) et 5 captures d'écran (approche rapide par distributeur 2/2 en
+  dérivation du limiteur ou du régulateur, distributeur 4/3 à centre ouvert
+  P→T).
+
+Décisions prises le 16/12/2026 :
+
+- interface moderne dans le style de SolidCraft (§4), pas la copie de l'original ;
+- dépôt séparé, **directement intégrable dans ELEXIA** (§5.3) ;
+- ELEXIA n'est pas réservé au GEII : le module servira à d'autres départements
+  (GMP d'abord).
+
+---
+
+## 1. Ce que fait le TP aujourd'hui (besoin minimal)
+
+Le TP1 utilise Hydro+Pneu pour trois montages :
+
+| Montage | Ce que l'étudiant fait | Ce que le logiciel doit savoir faire |
+|---|---|---|
+| 1. Vérin double effet | Pose et paramètre 7 composants, câble avec des T, lance la simulation, actionne le distributeur à la souris, relève p et Q en 4 points (centre, sortie, rentrée de tige), puis ouvre un circuit instrumenté et ajoute une masse de 5000 kg | Éditeur de schéma, dialogues de paramètres, simulation temps réel avec pause / pas à pas, commande manuelle du distributeur, manomètres et débitmètres, charge mécanique sur la tige |
+| 2. Régulation de vitesse | Ouvre un circuit fourni, règle un limiteur de débit (1 mm², 0,5 mm²), change la masse (2000, 5000, 6000 kg), puis remplace par un régulateur à balance de pression | Ouverture de fichiers de circuit, réglage en cours de simulation, limiteur non compensé vs régulateur compensé (le cœur pédagogique : la vitesse dépend de la charge ou non) |
+| 3. Vérins en parallèle, séquencement | Pas détaillé dans le PDF ; montages fournis : `2-1 Vérins en ll`, `2-2 … désequilibrés`, `2-3 … séquencement strict` | Deux vérins sur une même alimentation (le moins chargé part le premier), puis séquence imposée (clapets de séquence / distributeurs pilotés, fins de course) |
+
+Composants et paramètres cités par le sujet :
+
+- **Pompe à cylindrée fixe** : 5 cm³/tr, engrenages, ηv 92 % (neuve), ηm 97 %.
+- **Moteur électrique** : 3 kW, 50 Hz, 1500 tr/min (accouplé à la pompe).
+- **Vérin double effet** : Ø piston 100 mm, Ø tige 40 mm, course 500 mm,
+  joints à lèvres, fuites internes faibles ; masse en bout de tige.
+- **Distributeur 4/3 centre fermé**, à commande manuelle (clic sur la case).
+- **Limiteur de pression à action directe** : ouverture 100 bar.
+- **Filtre** : 20 µm, 50 L/min nominal, colmatage 50 %.
+- **Réservoir**, **raccords en T**.
+- **Limiteur de débit** (section réglable en mm²), **régulateur de débit** à balance.
+- **Instruments** : manomètres (M1…M6), débitmètres (D1…D4), et d'après la
+  barre d'outils, tachymètre, wattmètre, thermomètre.
+
+Cas de validation tirés du TP (calcul à la main) :
+
+- Débit pompe : 5 cm³/tr × 1500 tr/min × 0,92 = **6,9 L/min**.
+- Section piston 78,5 cm², section annulaire 66,0 cm².
+- Vitesse de sortie à vide ≈ 6,9 / 60 / 78,5 = **1,46 cm/s** (course en ≈ 34 s) ;
+  rentrée ≈ 1,74 cm/s.
+- Centre fermé : tout le débit passe au limiteur, p1 ≈ 100 bar (+ surpression
+  de la caractéristique), Q vérin = 0.
+- Masse 5000 kg verticale : p ≈ 49 kN / 78,5 cm² ≈ **62,5 bar** côté fond.
+- Puissance hydraulique au tarage : 100 bar × 7,5 L/min ≈ 1,25 kW (< 3 kW moteur).
+
+Ces valeurs deviennent des tests automatiques du moteur (section 3.5).
+
+---
+
+## 2. Fonctionnalités
+
+### 2.1 Version 1 (couvre le TP1 en entier)
+
+**Édition de schéma**
+- Palette de composants par familles (sources, distribution, régulation,
+  actionneurs, conditionnement, mesure), symboles normalisés **ISO 1219-1**.
+- Glisser-déposer sur grille, rotation (Ctrl-R) et miroir, déplacement,
+  suppression, copier / coller, annuler / rétablir.
+- Câblage orifice à orifice avec routage orthogonal ; raccords en T explicites
+  (comme dans le logiciel d'origine) et jonction automatique en option.
+- Liaisons mécaniques distinctes des conduites (arbre moteur–pompe, masse–tige).
+- Paramètres dans le panneau de propriétés (double-clic ⇒ focus), avec unités
+  affichées et bornes (pas de boîtes de dialogue modales, voir §4).
+- Vérification du schéma avant simulation : orifice libre, conduite en l'air,
+  pompe non entraînée, circuit sans réservoir, court-circuit pompe–réservoir.
+
+**Simulation**
+- Démarrer / pause / pas à pas / arrêt / réinitialiser ; vitesse de lecture
+  (× 0,1 à × 10) pour les mouvements lents.
+- Commande des distributeurs à la souris (clic sur la case), y compris pendant
+  la simulation ; boutons poussoirs, leviers à crans.
+- Réglage des paramètres en cours de simulation (section du limiteur, masse,
+  tarage).
+- Animation : remplissage des chambres du vérin, déplacement de la tige,
+  couleur des conduites selon la pression (dégradé) et flèches de sens du débit.
+- Lecture directe : survol d'une conduite ⇒ p et Q ; instruments posés sur le
+  schéma (manomètre, débitmètre, tachymètre, wattmètre).
+- Courbes temporelles (p, Q, position, vitesse, puissance) des grandeurs
+  choisies, avec curseurs et export CSV.
+
+**Fichiers**
+- Format ouvert JSON versionné (`.hpn`), lisible et comparable sous git.
+- Bibliothèque de circuits d'exemple : montages 1, 2 (limiteur et régulateur), 3.
+- Export image (PNG / SVG) du schéma pour les comptes rendus.
+
+### 2.2 Version 2
+
+- **Pneumatique** : compresseur / source de pression, FRL, distributeurs 3/2 et
+  5/2, vérins simple et double effet, limiteurs de débit unidirectionnels,
+  silencieux, capteurs de fin de course, cellules OU / ET.
+- **Séquencement** : capteurs de position, distributeurs pilotés, clapets de
+  séquence, temporisations ; commande par GRAFCET simple (ou lien avec le
+  module GRAFCET d'ELEXIA, voir §5).
+- Commande électrique : bobines de distributeurs, boutons, relais (électro-
+  hydraulique / électropneumatique).
+- Accumulateur, clapet piloté, réducteur de pression, moteur hydraulique, vérin
+  rotatif, diviseur de débit.
+- Mode « TP guidé » : fiche d'étapes à côté du schéma, questions avec réponse
+  numérique vérifiée, relevé exportable.
+- Pannes injectables par l'enseignant (colmatage, fuite interne, ressort cassé).
+
+### 2.3 Hors périmètre (pour l'instant)
+
+- Thermique (échauffement de l'huile), cavitation, coups de bélier détaillés.
+- Dimensionnement catalogue (références constructeurs).
+- Export vers le format `.h+p` (seul l'import est prévu, §2.4).
+
+### 2.4 Import des fichiers Hydro+Pneu (`.h+p`)
+
+Le format est **du texte ASCII** (fins de ligne CRLF), une valeur par ligne,
+en-tête `Hydro+Pneu_v1.1_Copyright_1997_2002`. Premier décodage sur
+`1_circuit de base.h+p` :
+
+- ligne 6 : nombre de composants (18 ici, 18 à 24 dans les 11 fichiers) ;
+- puis un enregistrement par composant : **code de type**, drapeau, position
+  `(x,y)` en pixels, orientation, puis les paramètres (valeurs à 3 décimales) ;
+- puis une section de liaisons (composant, orifice, composant, orifice, points
+  de passage).
+
+Codes déjà identifiés par recoupement avec le PDF :
+
+| Code | Composant | Paramètres reconnus |
+|---|---|---|
+| 0 | vérin double effet | 78,540 cm² ; 10 cm ; 65,973 cm² ; 4 cm ; 50 cm |
+| 3 | pompe à cylindrée fixe | 5 cm³/tr ; 20 ; 92 % ; 97 % |
+| 11 | moteur électrique | 3 kW ; 1500 tr/min |
+| 13 | limiteur de pression | 100 bar ; 10 (surpression ?) |
+| 21 | réservoir | — |
+| 34, 35 | coudes / segments de conduite (à confirmer) | angle 90°, 180°, 270° |
+| 40 | distributeur 4/3 | — |
+| 41 | raccord en T | orientation |
+| 58 | filtre | 50 ; 50 L/min ; 20 µm |
+
+Les 19 fichiers (11 montages + 8 corrigés) forment un bon corpus pour finir le décodage (limiteur et
+régulateur de débit, masse, instruments, liaisons). **Objectif version 1 :
+ouvrir les 19 montages existants** et les convertir au format `.hpn`, ce qui
+sert aussi de jeu d'essai du moteur. (Lire un format de fichier pour
+l'interopérabilité ne pose pas de problème ; on ne reprend rien du code ni des
+dessins du logiciel d'origine.)
+
+---
+
+## 3. Moteur de calcul
+
+### 3.1 Principe : réseau à paramètres localisés
+
+Comme le moteur SPICE d'ELEN (MNA + Newton-Raphson), le circuit est un graphe :
+
+- **Nœuds** (une conduite et ses raccords = un nœud) : inconnue = **pression**
+  p. Chaque nœud porte une capacité hydraulique C = V / β (volume de la
+  conduite, β ≈ 1,4·10⁹ Pa pour l'huile, éventuellement réduit pour l'air
+  dissous), d'où dp/dt = (ΣQ_entrants) / C.
+- **Branches** (orifices des composants) : débit Q = f(Δp, état), lois non
+  linéaires.
+- **États mécaniques** : position x et vitesse v des tiges, vitesse angulaire
+  ω des arbres ; m·dv/dt = p_A·A_A − p_B·A_B − F_frottement − F_charge.
+- **Événements** : butées de fin de course, ouverture des clapets, changement
+  de position des distributeurs.
+
+C'est un système différentiel raide (C très faible ⇒ constantes de temps de
+l'ordre de la milliseconde, alors que le vérin bouge en dizaines de secondes).
+
+### 3.2 Intégration
+
+- **Euler implicite** (puis BDF2) avec **Newton-Raphson** à chaque pas sur
+  toutes les inconnues (pressions, vitesses) ; jacobien creux assemblé par
+  « stamps », comme en MNA.
+- Pas adaptatif (contrôle de l'erreur, réduction aux événements), pas maximal
+  lié à l'affichage (≈ 10 ms) pour l'animation temps réel.
+- Butées et clapets : contraintes complémentaires traitées par régularisation
+  (raideur de butée, loi d'ouverture continue) pour garder Newton convergent ;
+  détection d'événement et redémarrage si besoin.
+- Aucune dépendance à l'interface : le moteur s'appelle `step(dt)` et expose un
+  état lisible (pressions, débits, positions), testable en ligne de commande.
+
+### 3.3 Lois des composants (version 1)
+
+| Composant | Loi |
+|---|---|
+| Orifice (distributeur, limiteur de débit) | Q = Cd·A·√(2|Δp|/ρ)·sign(Δp), régularisé en laminaire sous un Δp de transition (dérivée finie en 0) |
+| Distributeur 4/3 | 4 orifices dont la section dépend de la position (tableau par case), recouvrement, ouverture progressive sur un temps de manœuvre |
+| Pompe cylindrée fixe | Q = Cyl·N − k_fuite·p (k réglé pour ηv au point nominal), couple = Cyl·p / (2π·ηm) |
+| Moteur électrique | caractéristique couple–vitesse asynchrone simplifiée (glissement), puissance nominale ; option vitesse imposée |
+| Limiteur de pression direct | section d'ouverture ∝ (p − p_tarage) au-delà du tarage (gradient de surpression), clapet du 1er ordre |
+| Régulateur de débit à balance | orifice réglable + balance maintenant Δp constant (≈ 5 à 10 bar) aux bornes de l'orifice ⇒ Q indépendant de la charge |
+| Clapet anti-retour | orifice à section fonction de Δp − p_ouverture, régularisé |
+| Filtre | Δp = R(colmatage)·Q (+ terme quadratique), colmatage multiplie R |
+| Vérin double effet | 2 chambres de volume V0 + A·x (capacité variable), fuite interne k·(pA − pB), frottement de Coulomb + visqueux dépendant du type de joints, butées |
+| Masse / charge | masse ajoutée à l'équipage mobile, poids selon l'orientation du vérin, effort extérieur |
+| Réservoir | nœud à pression atmosphérique (référence) |
+| Conduite | volume (capacité) ; perte de charge en option (version 2) |
+
+Unités internes SI (Pa, m³/s, m, s) ; affichage en bar, L/min, cm³/tr, mm, mm².
+
+### 3.4 Pneumatique (version 2)
+
+Même structure de graphe, mais l'inconnue de nœud est la masse d'air (ou la
+pression, avec la loi des gaz parfaits, transformation polytropique), et les
+orifices suivent la loi **ISO 6358** (conductance C, rapport critique b) avec
+écoulement sonique / subsonique. Le solveur et l'éditeur sont partagés ; seules
+les lois de branche et de nœud changent (un « domaine » par conduite).
+
+### 3.5 Validation
+
+- Tests unitaires par composant (loi statique, signe, dérivées).
+- Tests de circuit contre les valeurs calculées du §1 (débit pompe, vitesses,
+  pression sous charge, débit au limiteur en centre fermé), à ±2 %.
+- Comparaison qualitative avec Hydro+Pneu sur les montages 1 et 2 (relevés à
+  faire sur le logiciel d'origine : à prévoir).
+
+### 3.6 Couplage avec ELEN et ENER (montages mixtes)
+
+Besoin (16/12/2026) : un même montage peut mêler **électricité / électronique
+(ELEN), électrotechnique (ENER), hydraulique et pneumatique (HYDROPNEU)**,
+chaque technologie calculée **par son propre moteur**. Exemples : moteur
+asynchrone d'ENER qui entraîne la pompe ; bobine d'électrovanne commandée par
+un circuit ELEN ou un contacteur ENER ; pressostat et fins de course qui
+ferment des contacts ; capteur de pression 4-20 mA lu par un montage ELEN.
+
+**État d'ELEXIA (exploration du 16/12/2026)**
+
+| Moteur | Pas à pas ? | Points d'accroche |
+|---|---|---|
+| ENPU (`enpu-sim`) | oui : `SimulationEngine::step`, `set_param`, `set_control`, `quantity` | `ideal_switch` commandé par `Signal` ; MAS : `set_param("load_constant")`, lecture `speed` / `torque` |
+| ENER (`ener-core`) | oui : `TransientSession` (`advance`, `set_control`, `speed`, `torque`), sur ENPU ; et un régime établi par point fixe (`lab::evaluate`) | déjà de la co-simulation interne : arbre MCC intégré hors du moteur avec un pas de retard (`update_dc_shafts`), barrière et fins de course pilotant la logique (`Controller::advance`) ; charges mécaniques en liste fermée (pas de charge « externe ») |
+| ELEN (`elen-spice`) | **non** : transitoire calculé d'un bloc, ou point de fonctionnement quasi statique | le pont PIC fait déjà une relaxation à chaque image (tensions lues → PIC → sources de Thévenin) ; pas de relais, bobine ni source réglable de l'extérieur |
+| GRAFCET | oui, pas fixe | trait `Plant` (capteurs, actionneurs, `update(dt)`) et `couple(engine, plant, dt)` : le bon modèle d'interface E/S nommée |
+
+Le lanceur n'exécute qu'un module à la fois et ne partage aucun état ; GEII-3D
+interdit pour l'instant le couplage entre moteurs (« règle 2 » de
+`docs/vr/MOTEURS_PHYSIQUES.md`).
+
+**Conception retenue : co-simulation maître-esclaves à macro-pas**
+
+- Une petite crate neutre, **`elexia-cosim`**, développée ici et destinée à
+  rejoindre `crates/common/` d'ELEXIA. Elle définit :
+  - les **ports de couplage** typés par domaine, avec leur paire effort / flux
+    et leur unité : mécanique en rotation (couple ↔ vitesse), mécanique en
+    translation (force ↔ vitesse), électrique (tension ↔ courant), hydraulique
+    et pneumatique (pression ↔ débit), signal logique ou analogique ;
+  - le trait **`CoSimEngine`** que chaque moteur implémente par un adaptateur :
+    liste des ports, `set_input`, `output`, `advance_to(t)` qui peut s'arrêter
+    plus tôt sur un **événement** (fin de course, pressostat, clapet), et une
+    indication du prochain instant d'événement connu ;
+  - l'**orchestrateur** : macro-pas (≈ 1 à 10 ms), échange des variables de
+    couplage à chaque macro-pas avec un pas de retard (comme `update_dc_shafts`
+    d'ENER), coupure du macro-pas au premier événement (comme
+    `Controller::advance` d'ENER).
+- Les échelles de temps s'y prêtent : électrique µs–ms, hydraulique ms–s,
+  logique en événements.
+- **HYDROPNEU** implémente `CoSimEngine` dès le départ, et garde des modèles
+  électriques simplifiés internes (moteur à caractéristique, bobine idéale,
+  contact) pour fonctionner seul.
+- **Adaptateurs côté ELEXIA** (à écrire dans ELEXIA, pas ici) :
+  - ENER / ENPU : `TransientSession` ; le couple de la pompe est injecté dans
+    la MAS par `set_param("load_constant")`, la vitesse relue ; les bobines et
+    contacts passent par `ideal_switch` + `Signal`. Il manque une variante de
+    charge externe (`MechLoad::External`, `AcLoad::External`) et un
+    `set_param` sur la charge de la MCC ;
+  - ELEN : d'abord en **quasi-statique** (comme le pont PIC : point de
+    fonctionnement recalculé quand une grandeur de couplage change), ce qui
+    suffit pour bobines, capteurs et fins de course ; plus tard une vraie
+    session pas à pas dans `elen-spice` (relais, source réglable, bobine R-L).
+
+**Montages mixtes dans les éditeurs**
+
+- Les composants de frontière ont deux faces : *moteur électrique* (ENER) ↔
+  *arbre* (HYDROPNEU), *électrovanne* (bobine électrique ↔ distributeur),
+  *pressostat / fin de course* (grandeur fluide ou position ↔ contact),
+  *capteur de pression* (pression ↔ signal 4-20 mA / 0-10 V).
+- Un document mixte = un sous-circuit par technologie + une table de liaisons
+  entre ports de couplage. Chaque éditeur (ELEN, ENER, HYDROPNEU) affiche les
+  composants de frontière des autres technologies et délègue leur calcul au
+  moteur concerné.
+- Le format `.hpn` réserve dès la version 1 une section `couplages` (vide tant
+  que le module est seul).
+
+**Décisions à prendre côté ELEXIA** (hors de ce dépôt) : ajouter la session
+pas à pas d'ELEN ; ajouter les charges externes d'ENER ; lever ou adapter la
+règle 2 de GEII-3D si les montages mixtes doivent y vivre ; donner au lanceur
+un hôte de co-simulation (plusieurs moteurs actifs à la fois).
+
+---
+
+## 4. Interface
+
+L'interface d'Hydro+Pneu date des années 2000 (barres d'icônes minuscules,
+fenêtres grises, symboles pixelisés). On ne la reproduit pas : le modèle est
+**SolidCraft** (CAO paramétrique, Rust + egui), que les étudiants de GMP
+peuvent d'ailleurs croiser.
+
+### 4.1 Disposition (reprise de SolidCraft)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ● ● ●  ≡  ⌂  Fichier  💾 ↶ ↷ │ Montage 1 + × │ Montage 2 × │ +    ⚙ ? v0.1 │  barre de titre et onglets de documents
+├──────────┬───────────────────────────────────────────────────────────────┤
+│ Hydrau-  │ Schéma  Simulation  Mesures  Insérer  Vue   🔍 Rechercher…   │  onglets du ruban
+│ lique ▾  │ [pompe][moteur] │ [4/3][4/2][3/2] │ [limiteur][régul.] │ … │  ruban : grosses icônes + libellés,
+│ Espace   │   Sources ▾     │  Distribution ▾ │   Régulation ▾     │   │  groupes déroulants
+├──────────┴───────────┬───────────────────────────────────────────────────┤
+│ Navigateur      🔍 … │                                                   │
+│ ▾ Montage 1          │        zone de schéma : grille fine, zoom,        │
+│   ▾ Réglages         │        symboles ISO 1219 vectoriels, conduites    │
+│     Fluide : HLP 46  │        colorées par la pression                   │
+│     Unités : bar,L/min│                                                  │
+│   ▾ Composants (18)  │                                  ┌───────────┐    │
+│     P1 pompe 5 cm³/tr│                                  │ ▶ ❚❚ ⏭ ■ │    │  commandes de simulation
+│     VDE1 vérin Ø100  │                                  │ t = 12,4 s│    │  flottantes
+│   ▾ Mesures          │                                  └───────────┘    │
+│     M1 manomètre     │                                                   │
+│   ▸ Courbes          ├───────────────────────────────────────────────────┤
+│ Propriétés (sélection)│  courbes p(t), Q(t), x(t) — repliable            │
+└──────────────────────┴───────────────────────────────────────────────────┘
+```
+
+- **Onglets de documents** en haut, plusieurs circuits ouverts à la fois.
+- **Ruban** à onglets (Schéma, Simulation, Mesures, Insérer, Vue), grosses
+  icônes avec libellé, regroupées (Sources, Distribution, Régulation,
+  Actionneurs, Conditionnement, Mesure) avec menu déroulant par groupe.
+- **Espace de travail** à gauche (Hydraulique, Pneumatique, plus tard
+  Électro-hydraulique), qui change le contenu du ruban, comme « Conception »
+  dans SolidCraft.
+- **Recherche de commandes** (raccourci `S` ou Ctrl-K) : taper « régulateur »
+  pose le composant.
+- **Navigateur** en arbre : réglages du document (fluide, unités, précision),
+  composants avec leurs paramètres principaux, instruments, courbes, vues
+  nommées. Clic dans l'arbre ⇒ sélection sur le schéma et inversement.
+- **Panneau de propriétés** sous le navigateur (ou flottant) à la place des
+  boîtes de dialogue modales : modification directe, unités, curseurs pour les
+  réglages (section du limiteur, masse, tarage), y compris en simulation.
+- **Commandes de simulation flottantes** dans la zone de schéma, avec le temps
+  simulé et la vitesse de lecture.
+
+### 4.2 Rendu du schéma
+
+- Symboles ISO 1219 dessinés en vectoriel par le code (nets à tout zoom),
+  traits fins, couleur d'accent sur la sélection, orifices visibles (P, T, A,
+  B) au survol pendant le câblage.
+- Conduites arrondies aux coudes, **couleur selon la pression** (palette
+  continue, légende repliable), animation du sens d'écoulement (tirets qui
+  défilent), conduites de retour et de pilotage distinguées (trait plein,
+  tireté).
+- Vérins animés : remplissage des chambres coloré par la pression, tige et
+  masse qui se déplacent, cote de position affichée.
+- Distributeurs : la case active est mise en évidence, clic sur une case pour
+  la sélectionner, survol ⇒ aperçu des passages.
+- Bulles de mesure au survol d'une conduite (p, Q), instruments posés comme
+  des cadrans modernes (valeur numérique + aiguille).
+
+### 4.3 Thèmes, polices, accessibilité
+
+- Thème **sombre** par défaut comme SolidCraft, thème **clair** pour la
+  projection en salle et l'impression ; taille de l'interface réglable.
+- Police IBM Plex Sans / Plex Mono (licence OFL, utilisable librement).
+- Couleurs de pression choisies lisibles par les daltoniens (palette
+  séquentielle type « viridis » ou rouge–bleu contrôlée).
+- Tout au clavier (raccourcis affichés dans les infobulles), interface en
+  français.
+
+### 4.4 Ce qu'on reprend de SolidCraft, et ce qu'on ne reprend pas
+
+SolidCraft est sous MIT OR Apache-2.0 **sauf** ses icônes d'interface, son nom
+et son logo (licence « Brand », `LICENSE-BRAND` : autorisation écrite
+nécessaire pour les utiliser dans un autre programme). Donc :
+
+- **on reprend librement** l'organisation de l'écran, les idées d'ergonomie,
+  les jetons de thème (couleurs, espacements, rayons des fichiers
+  `crates/look/themes/*.json`) et la police IBM Plex ;
+- **on dessine nos propres icônes** (de toute façon les icônes de composants
+  sont les symboles ISO 1219, dessinés par le code) ;
+- **on ne dépend pas des crates SolidCraft** : SolidCraft est en egui 0.37
+  avec un eframe modifié, ELEXIA en egui 0.33. Une petite couche de style à nous
+  (`hydropneu-ui`, voir §5.2) reproduit le look sur la version d'egui d'ELEXIA.
+
+## 5. Stack technique et place dans ELEXIA
+
+### 5.1 Options étudiées
+
+| | A. Rust + egui (stack d'ELEXIA) | B. TypeScript + React + SVG, Tauri pour le bureau | C. Python (Qt) |
+|---|---|---|---|
+| Web | WASM (trunk), éprouvé dans ELEXIA (35 modules en ligne) | natif | non (ou Pyodide, lourd) |
+| macOS / Linux / Windows | binaire natif unique | Tauri (WebView) | PyInstaller, lourd |
+| Moteur de calcul | Rust, rapide, testé (`cargo test`) | TS (ou Rust→WASM : deux langages) | numpy/scipy, rapide à écrire |
+| Éditeur de schéma | à écrire en egui (déjà fait pour ELEN, AUTO, GRAFCET) | le plus confortable (SVG, DOM) | QGraphicsScene, confortable |
+| Réutilisation | `common-*` d'ELEXIA : courbes, oscilloscope, aide, fichiers, menus, TP guidés, rapports | stack front habituelle (React 19, Zustand…) | aucune |
+| Déploiement | `elexia.univ-lyon1.fr` (CAS Lyon 1 déjà en place) | à monter | — |
+
+### 5.2 Proposition
+
+**Option A : Rust + egui/eframe, moteur en crate Rust pure.** C'est la seule
+option qui donne web + trois OS d'un seul code sans WebView ni second langage,
+et c'est celle d'ELEXIA : mêmes outils, mêmes habitudes, intégration possible
+sans réécriture.
+
+Organisation prévue (workspace Cargo) :
+
+```
+crates/
+  hydropneu-core/     moteur : graphe, composants, solveur, sans dépendance UI
+  hydropneu-format/   lecture / écriture des circuits (.hpn, JSON, serde) et import .h+p
+  hydropneu-symbols/  dessin des symboles ISO 1219 (primitives indépendantes du rendu)
+  hydropneu-ui/       style « SolidCraft » sur egui : thème, ruban, navigateur, panneaux
+  hydropneu-app/      application eframe (bureau + web), et point d'entrée pour ELEXIA
+  elexia-cosim/   ports de couplage, trait CoSimEngine, orchestrateur (§3.6),
+                  destiné à rejoindre crates/common/ d'ELEXIA
+examples/         circuits du TP convertis (montage1.hpn, …)
+```
+
+### 5.3 Faut-il le mettre dans ELEXIA ?
+
+**Pour** : le lanceur, le site web authentifié CAS, les composants communs
+(courbes, aide, TP guidés, rapports), la CI et le packaging (macOS, Linux,
+Windows, iOS) existent déjà ; ELEXIA a déjà un module AUTO (régulation) et
+GRAFCET avec qui le séquencement pneumatique dialoguerait bien ; même moteur
+« réseau à nœuds » que ELEN/ENPU.
+
+**Contre** : le workspace fait 147 crates, donc des compilations longues sur cette
+machine (16 Go) au début d'un projet où l'on itère beaucoup ; le cycle de
+livraison d'ELEXIA (CI, versions, site) n'a pas à porter un prototype.
+
+**Décision (16/12/2026)** : **dépôt séparé, directement intégrable dans
+ELEXIA**, module `HYDROPNEU` ouvert à tous les départements (GMP d'abord).
+Ce que « directement intégrable » impose dès le premier commit :
+
+- **même version d'egui / eframe qu'ELEXIA** (0.33 aujourd'hui) et même édition
+  Rust ; on suit les montées de version d'ELEXIA ;
+- `hydropneu-core` sans aucune dépendance UI, appelable par `hydropneu-app`, par le
+  lanceur ELEXIA ou par un moteur `hydropneu-vr` de GEII-3D (WASM) ;
+- `hydropneu-app` expose l'interface du module comme les autres modules d'ELEXIA
+  (à aligner sur le trait / la fonction d'entrée du lanceur
+  `crates/unified-app`), et garde son propre `main` pour l'exécutable autonome ;
+- le style SolidCraft vit dans `hydropneu-ui`, appliqué seulement à l'intérieur du
+  module (il ne doit pas changer le thème du lanceur) ;
+- contenus (cours, TP guidés, aide) au format de `common-content` /
+  `common-tp` d'ELEXIA, pour être lus tels quels une fois intégrés ;
+- côté ELEXIA : une famille « Mécanique et fluides » (ou « Fluides ») dans le
+  lanceur, une *feature* `hydropneu` et un preset `gmp` ;
+- l'intégration se fait par dépendance git (ou chemin) depuis le workspace
+  ELEXIA ; on ne recopie pas les crates.
+
+## 6. Questions ouvertes
+
+1. **Relevés de référence** : le corrigé fourni (`Source/Correction/`) donne
+   les montages attendus, pas les valeurs mesurées (p, Q, vitesses). Pour
+   valider le moteur au-delà des calculs à la main, il faudra relever ces
+   valeurs en faisant tourner Hydro+Pneu sur quelques montages corrigés
+   (captures d'écran des instruments suffisent).
+2. **Pneumatique** : un seul sujet (le TP1, hydraulique). Le contenu de la
+   version 2 (composants, montages) est à définir.
+
+Réglé le 16/12/2026 :
+
+- **Distribution** : rien de plus que ce que fournit ELEXIA (site web, paquets
+  du lanceur). Le module seul est un **exécutable portable sans installateur**
+  (un binaire eframe : `.exe` sous Windows, `.app` zippée sous macOS, binaire
+  ou AppImage sous Linux), plus la version web.
+- **Nom** : **HYDROPNEU** (module ELEXIA), crates `hydropneu-*`, fichiers
+  `.hpn`.
+
+## 7. Prochaines étapes
+
+1. **Fait (16/12/2026)** — Squelette du workspace Cargo (egui 0.33 comme ELEXIA) : `hydropneu-core`,
+   `hydropneu-ui`, `hydropneu-app`, fenêtre au style SolidCraft (onglets, ruban,
+   navigateur, zone de schéma vide), bureau + web ; fmt, clippy, tests.
+2. Décodage complet du format `.h+p` sur les 11 fichiers, puis
+   `hydropneu-format` : import et affichage des montages (sans simulation).
+3. `hydropneu-core` : pompe + limiteur + réservoir en régime établi, puis vérin et
+   distributeur en transitoire ; tests du §1.
+4. Éditeur de schéma (poser, relier, paramétrer) et montage 1 jouable.
+5. Limiteur et régulateur de débit (montage 2), vérins en parallèle et
+   séquencement (montage 3).
+6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

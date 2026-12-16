@@ -1,0 +1,12 @@
+[package]
+name = "hydropneu-core"
+description = "Modèle de circuit et moteur de calcul d'HYDROPNEU (sans dépendance d'interface)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

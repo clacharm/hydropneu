@@ -1,0 +1,9 @@
+[package]
+name = "elexia-cosim"
+description = "Co-simulation de moteurs ELEXIA (ELEN, ENER, HYDROPNEU) : ports de couplage, trait CoSimEngine, orchestrateur à macro-pas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
