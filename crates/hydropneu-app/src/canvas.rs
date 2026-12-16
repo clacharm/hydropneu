@@ -77,6 +77,48 @@ fn animate_valves(ctx: &egui::Context, doc: &mut Document) {
     }
 }
 
+/// Case (ou commande) d'un distributeur sous un point de l'écran.
+fn cell_under(doc: &Document, tf: &Transform, id: ComponentId, p: Pos2) -> Option<usize> {
+    let c = doc.circuit.component(id)?;
+    let [x, y] = sym::to_local(c, tf.to_world(p));
+    let shift = doc.valve_shifts.get(&id).copied().unwrap_or(0.0);
+    sym::cell_at(c.kind(), [x - shift, y])
+}
+
+/// Bouton-poussoir (ou pédale) contre un ressort : la case est prise dès
+/// l'appui et rendue au relâchement, où que soit alors le pointeur.
+fn press_and_release(ui: &Ui, doc: &mut Document, tf: &Transform, hover: Option<Pos2>) {
+    let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+    if pressed && doc.held.is_none() {
+        if let Some(p) = hover {
+            if let Some(id) = hit(doc, tf, p) {
+                let cell = cell_under(doc, tf, id, p);
+                if let (Some(cell), Some(c)) = (cell, doc.circuit.component_mut(id)) {
+                    if c.params.is_momentary(cell) {
+                        c.params.set_cell(cell);
+                        doc.held = Some(id);
+                        doc.selection = Some(id);
+                        doc.pipe = None;
+                        doc.message = Some(format!(
+                            "{} actionné : relâcher le bouton, le ressort le ramène au repos.",
+                            c.tag
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if !down {
+        if let Some(id) = doc.held.take() {
+            if let Some(c) = doc.circuit.component_mut(id) {
+                if let Some(rest) = c.params.rest_cell() {
+                    c.params.set_cell(rest);
+                }
+            }
+        }
+    }
+}
+
 /// Composant sous un point de l'écran (le dernier dessiné l'emporte).
 fn hit(doc: &Document, tf: &Transform, p: Pos2) -> Option<ComponentId> {
     let margin = (0.4 * tf.scale).max(3.0);
@@ -649,9 +691,14 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         .filter(|_| doc.hovered.is_none())
         .and_then(|p| pipe_at(doc, &tf, p));
 
+    press_and_release(ui, doc, &tf, resp.hover_pos());
+
     // Glisser : tracer une conduite depuis un orifice libre ou une conduite,
-    // déplacer un composant, ou déplacer la vue.
-    if resp.drag_started() {
+    // déplacer un composant, ou déplacer la vue. Pas pendant l'appui sur un
+    // bouton-poussoir : le distributeur ne doit pas bouger sous le doigt.
+    if resp.drag_started() && doc.held.is_some() {
+        doc.drag = Drag::None;
+    } else if resp.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         let pan_button = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down());
         doc.drag = match origin.filter(|_| !pan_button) {
@@ -747,15 +794,11 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
             _ => None,
         };
         if let (Some(id), Some(p)) = (doc.selection, pointer) {
-            let w = tf.to_world(p);
-            let shift = doc.valve_shifts.get(&id).copied().unwrap_or(0.0);
-            if let Some(c) = doc.circuit.component_mut(id) {
-                let [x, y] = sym::to_local(c, w);
-                let local = [x - shift, y];
-                if let Some(cell) = sym::cell_at(c.kind(), local) {
-                    if c.params.set_cell(cell) {
-                        doc.dirty = true;
-                    }
+            // Une case momentanée a déjà été prise à l'appui (et rendue au relâchement).
+            let cell = cell_under(doc, &tf, id, p);
+            if let (Some(cell), Some(c)) = (cell, doc.circuit.component_mut(id)) {
+                if !c.params.is_momentary(cell) && c.params.set_cell(cell) {
+                    doc.dirty = true;
                 }
             }
         }

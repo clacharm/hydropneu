@@ -529,6 +529,59 @@ impl Controls {
     }
 }
 
+/// Commandes types proposées dans les propriétés d'un distributeur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlPreset {
+    /// Leviers sans ressort : le tiroir reste où on le met.
+    Levers,
+    /// Bouton-poussoir à gauche, ressort à droite (2 positions) ou centrage
+    /// par ressorts avec un bouton de chaque côté (3 positions) : actif tant
+    /// qu'on appuie.
+    PushButtonSpring,
+    /// Un bouton-poussoir de chaque côté, sans ressort : une impulsion fait
+    /// basculer le tiroir, qui garde sa position (mémoire).
+    Bistable,
+}
+
+impl ControlPreset {
+    pub const ALL: [ControlPreset; 3] = [
+        ControlPreset::Levers,
+        ControlPreset::PushButtonSpring,
+        ControlPreset::Bistable,
+    ];
+
+    pub fn label(self, three_position: bool) -> &'static str {
+        match (self, three_position) {
+            (ControlPreset::Levers, _) => "leviers (position gardée)",
+            (ControlPreset::PushButtonSpring, false) => "bouton-poussoir, rappel par ressort",
+            (ControlPreset::PushButtonSpring, true) => "boutons-poussoirs, centrage par ressorts",
+            (ControlPreset::Bistable, _) => "bistable : deux boutons-poussoirs",
+        }
+    }
+
+    pub fn controls(self, three_position: bool) -> Controls {
+        let side = |command, spring| Side { command, spring };
+        match (self, three_position) {
+            (ControlPreset::Levers, _) => Controls {
+                left: side(Command::Lever, false),
+                right: side(Command::Lever, false),
+            },
+            (ControlPreset::PushButtonSpring, false) => Controls {
+                left: side(Command::PushButton, false),
+                right: side(Command::None, true),
+            },
+            (ControlPreset::PushButtonSpring, true) => Controls {
+                left: side(Command::PushButton, true),
+                right: side(Command::PushButton, true),
+            },
+            (ControlPreset::Bistable, _) => Controls {
+                left: side(Command::PushButton, false),
+                right: side(Command::PushButton, false),
+            },
+        }
+    }
+}
+
 /// Paramètres d'un composant ; la variante donne sa nature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -842,6 +895,52 @@ impl Params {
         }
     }
 
+    /// Nombre de cases d'un distributeur.
+    pub fn cell_count(&self) -> Option<usize> {
+        match self {
+            Params::Valve43 { .. } => Some(3),
+            Params::Valve22 { .. } | Params::Valve32 { .. } | Params::Valve42 { .. } => Some(2),
+            _ => None,
+        }
+    }
+
+    /// Case où les ressorts ramènent le tiroir, s'il y en a : celle du côté
+    /// du ressort, la case centrale si les deux côtés en ont (3 positions).
+    pub fn rest_cell(&self) -> Option<usize> {
+        let c = self.controls()?;
+        let last = self.cell_count()? - 1;
+        match (c.left.spring, c.right.spring) {
+            (true, true) if last == 2 => Some(1),
+            (true, false) => Some(0),
+            (false, true) => Some(last),
+            _ => None,
+        }
+    }
+
+    /// Vrai si la case n'est tenue que tant qu'on appuie : amenée par un
+    /// bouton-poussoir ou une pédale, contre un ressort qui ramène ailleurs.
+    /// Un levier garde sa position (levier à crans), comme les distributeurs
+    /// des montages Hydro+Pneu.
+    pub fn is_momentary(&self, cell: usize) -> bool {
+        let (Some(c), Some(rest), Some(n)) = (self.controls(), self.rest_cell(), self.cell_count()) else {
+            return false;
+        };
+        let side = match cell {
+            _ if cell == rest => return false,
+            0 => c.left,
+            _ if cell == n - 1 => c.right,
+            _ => return false,
+        };
+        matches!(side.command, Command::PushButton | Command::Pedal)
+    }
+
+    /// Commande type correspondant aux commandes actuelles, si c'en est une.
+    pub fn control_preset(&self) -> Option<ControlPreset> {
+        let three = self.cell_count()? == 3;
+        let c = *self.controls()?;
+        ControlPreset::ALL.into_iter().find(|p| p.controls(three) == c)
+    }
+
     /// Case active d'un distributeur (0 = la plus à gauche).
     pub fn active_cell(&self) -> Option<usize> {
         match self {
@@ -876,6 +975,42 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring_return_of_push_buttons() {
+        let valve = |three: bool, preset: ControlPreset| {
+            let mut p = if three {
+                ComponentKind::Valve43.default_params()
+            } else {
+                ComponentKind::Valve22.default_params()
+            };
+            *p.controls_mut().unwrap() = preset.controls(three);
+            p
+        };
+        // 2/2, bouton-poussoir contre ressort : la case actionnée est momentanée.
+        let p = valve(false, ControlPreset::PushButtonSpring);
+        assert_eq!(p.rest_cell(), Some(1));
+        assert!(p.is_momentary(0) && !p.is_momentary(1));
+        assert_eq!(p.control_preset(), Some(ControlPreset::PushButtonSpring));
+        // 4/3 centré par ressorts : les deux cases extrêmes.
+        let p = valve(true, ControlPreset::PushButtonSpring);
+        assert_eq!(p.rest_cell(), Some(1));
+        assert!(p.is_momentary(0) && !p.is_momentary(1) && p.is_momentary(2));
+        // Bistable et leviers : rien ne revient.
+        for three in [false, true] {
+            for preset in [ControlPreset::Bistable, ControlPreset::Levers] {
+                let p = valve(three, preset);
+                assert_eq!(p.rest_cell(), None);
+                assert!((0..3).all(|c| !p.is_momentary(c)), "{preset:?}");
+                assert_eq!(p.control_preset(), Some(preset));
+            }
+        }
+        // Levier contre ressort (défaut des 2/2 importés) : position gardée.
+        let p = ComponentKind::Valve22.default_params();
+        assert_eq!(p.rest_cell(), Some(1));
+        assert!(!p.is_momentary(0));
+        assert_eq!(p.control_preset(), None);
+    }
 
     #[test]
     fn default_params_match_kind() {

@@ -680,13 +680,25 @@ fn valve43(center: ValveCenter, position: ValvePosition, out: &mut Vec<Prim>) {
     arrow([4.0, -1.6], [8.0, 1.6], Line::Normal, out);
 }
 
-/// Case d'un distributeur sous un point du repère local (0 = la plus à gauche).
+/// Largeur de la commande dessinée de part et d'autre des cases.
+const COMMAND_W: f32 = 3.0;
+
+/// Case d'un distributeur sous un point du repère local (0 = la plus à
+/// gauche). La commande d'un côté (bouton, levier…) vaut la case qu'elle
+/// amène : appuyer sur le bouton de gauche, c'est demander la case de gauche.
 pub fn cell_at(kind: ComponentKind, local: V) -> Option<usize> {
     let [x, y] = local;
-    if !(-2.0..=2.0).contains(&y) {
+    let cells = cells(kind);
+    let (first, last) = (*cells.first()?, *cells.last()? + 6.0);
+    if !(-2.0..=2.0).contains(&y) || x < first - COMMAND_W || x > last + COMMAND_W {
         return None;
     }
-    cells(kind).iter().position(|x0| x >= *x0 && x <= x0 + 6.0)
+    Some(
+        cells
+            .iter()
+            .position(|x0| x >= *x0 && x <= x0 + 6.0)
+            .unwrap_or(if x < first { 0 } else { cells.len() - 1 }),
+    )
 }
 
 /// Position d'un orifice dans le repère local.
@@ -1127,7 +1139,11 @@ mod tests {
         assert_eq!(cell_at(Valve43, [-6.0, 0.0]), Some(0));
         assert_eq!(cell_at(Valve43, [0.0, 1.0]), Some(1));
         assert_eq!(cell_at(Valve43, [6.0, -1.0]), Some(2));
-        assert_eq!(cell_at(Valve43, [10.0, 0.0]), None);
+        // La commande dessinée de chaque côté amène la case de son côté.
+        assert_eq!(cell_at(Valve43, [10.0, 0.0]), Some(2));
+        assert_eq!(cell_at(Valve43, [-11.5, 0.0]), Some(0));
+        assert_eq!(cell_at(Valve43, [12.5, 0.0]), None);
+        assert_eq!(cell_at(Valve22, [-8.0, 0.0]), Some(0));
         assert_eq!(cell_at(Valve43, [0.0, 3.0]), None);
         assert_eq!(cell_at(Valve22, [-3.0, 0.0]), Some(0));
         assert_eq!(cell_at(Valve22, [3.0, 0.0]), Some(1));

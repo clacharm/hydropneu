@@ -571,4 +571,14 @@ Réglé le 16/12/2026 :
    BOM UTF-8 (tableur français). Le panneau est propre à HYDROPNEU : rien
    d'équivalent dans `common-*` (l'oscilloscope vise les signaux périodiques,
    le chronogramme les états logiques).
+   Commandes des distributeurs (16/12/2026) : un bouton-poussoir ou une
+   pédale face à un ressort n'agit que tant qu'on appuie (case prise à
+   l'appui, ressort au relâchement, distributeur immobile sous le doigt) ;
+   sans ressort, l'impulsion est gardée (bistable à deux boutons-poussoirs).
+   Un levier garde toujours sa position (levier à crans) : c'est le défaut des
+   distributeurs importés de Hydro+Pneu, qui restent manœuvrables d'un clic.
+   On peut cliquer la case ou la commande dessinée à côté. Commande type au
+   choix dans les propriétés (leviers, bouton-poussoir et rappel par ressort
+   ou centrage par ressorts, bistable) ; les positions qui ne se tiennent
+   qu'en appuyant y sont grisées.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).

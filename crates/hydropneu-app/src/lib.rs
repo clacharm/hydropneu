@@ -1032,6 +1032,107 @@ mod tests {
         std::fs::write(path, svg).unwrap();
     }
 
+    /// Image avec un événement de pointeur à l'écran (1400 × 900).
+    fn frame_with(app: &mut HydroPneuApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.show(ctx));
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Point écran d'un point du repère local du distributeur 4/3.
+    fn valve_point(app: &HydroPneuApp, local: [f32; 2]) -> (hydropneu_core::ComponentId, egui::Pos2) {
+        let doc = &app.docs[0];
+        let c = doc
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.kind() == ComponentKind::Valve43)
+            .unwrap();
+        let shift = doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0);
+        let tf = canvas::Transform::of(doc.view.canvas_rect, &doc.view);
+        let at = tf.to_screen(hydropneu_symbols::to_world(c, [local[0] + shift, local[1]]));
+        (c.id, at)
+    }
+
+    fn valve_cell(app: &HydroPneuApp, id: hydropneu_core::ComponentId) -> Option<usize> {
+        app.docs[0].circuit.component(id).and_then(|c| c.params.active_cell())
+    }
+
+    /// Bouton-poussoir contre ressort : actif tant qu'on appuie, retour au
+    /// repos au relâchement ; bistable : l'impulsion est gardée.
+    #[test]
+    fn push_buttons_spring_back_and_bistable_holds() {
+        use hydropneu_core::ControlPreset;
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        let set_preset = |app: &mut HydroPneuApp, preset: ControlPreset| {
+            let doc = &mut app.docs[0];
+            let valve = doc
+                .circuit
+                .components
+                .iter_mut()
+                .find(|c| c.kind() == ComponentKind::Valve43)
+                .unwrap();
+            *valve.params.controls_mut().unwrap() = preset.controls(true);
+            valve.params.set_cell(1);
+        };
+        set_preset(&mut app, ControlPreset::PushButtonSpring);
+        frame_with(&mut app, &ctx, Vec::new());
+        app.run(Action::SimStart, &ctx);
+        frame_with(&mut app, &ctx, Vec::new());
+
+        // Appui sur la case de gauche (centre x = -6) : la case est prise
+        // tout de suite, sans attendre le clic.
+        let (id, at) = valve_point(&app, [-6.0, 0.0]);
+        assert_eq!(valve_cell(&app, id), Some(1));
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        assert_eq!(valve_cell(&app, id), Some(0), "case prise à l'appui");
+        assert_eq!(app.docs[0].held, Some(id));
+        // Le bouton tenu, la simulation avance et le tiroir reste actionné.
+        for _ in 0..5 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        assert_eq!(valve_cell(&app, id), Some(0));
+        let before = app.docs[0].circuit.component(id).unwrap().pos;
+        // Relâché (même un peu plus loin) : le ressort ramène au centre, et
+        // le distributeur n'a pas été déplacé.
+        let away = at + vec2(30.0, 0.0);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(away)]);
+        frame_with(&mut app, &ctx, vec![button(away, false)]);
+        assert_eq!(valve_cell(&app, id), Some(1), "rappel au relâchement");
+        assert_eq!(app.docs[0].held, None);
+        assert_eq!(app.docs[0].circuit.component(id).unwrap().pos, before);
+        assert!(!app.docs[0].dirty, "manœuvre momentanée : montage inchangé");
+
+        // Bistable : appui sur le bouton de droite (x = 10,5, hors des cases).
+        set_preset(&mut app, ControlPreset::Bistable);
+        for _ in 0..20 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        let (_, right) = valve_point(&app, [10.5, 0.0]);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(right), button(right, true)],
+        );
+        frame_with(&mut app, &ctx, vec![button(right, false)]);
+        frame_with(&mut app, &ctx, Vec::new());
+        assert_eq!(valve_cell(&app, id), Some(2), "impulsion à droite gardée");
+        assert_eq!(app.docs[0].held, None);
+    }
+
     #[test]
     fn calculation_settings_window_opens_and_draws() {
         let ctx = egui::Context::default();

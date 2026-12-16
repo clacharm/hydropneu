@@ -1,7 +1,9 @@
 //! Navigateur (arbre du document) et panneau de propriétés.
 
 use egui::{CollapsingHeader, RichText, Ui};
-use hydropneu_core::{calc, Circuit, Command, ComponentId, ComponentKind, Params, PortRef, ValveCenter, ValvePosition};
+use hydropneu_core::{
+    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, Params, PortRef, ValveCenter, ValvePosition,
+};
 use hydropneu_ui::widgets::{card, card_header};
 use hydropneu_ui::Palette;
 
@@ -390,12 +392,23 @@ fn section(ui: &mut Ui, pal: &Palette, title: &str) {
 }
 
 /// Réglages d'un distributeur : position, état de repos, centre, commandes.
+/// Bouton radio d'une position ; grisé si la case n'est tenue qu'en appuyant.
+fn position_radio<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str, momentary: bool) -> bool {
+    ui.add_enabled_ui(!momentary, |ui| ui.radio_value(current, value, label))
+        .inner
+        .on_disabled_hover_text("Rappel par ressort : maintenir le clic sur la case ou le bouton du symbole")
+        .changed()
+}
+
 fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, moved: &mut bool) {
+    let momentary: Vec<bool> = (0..3).map(|c| params.is_momentary(c)).collect();
+    let three = params.cell_count() == Some(3);
+    let preset = params.control_preset();
     match params {
         Params::Valve43 { center, position, .. } => {
             section(ui, pal, "Position (ou clic sur une case du symbole)");
-            for p in ValvePosition::ALL {
-                *moved |= ui.radio_value(position, p, p.label()).changed();
+            for (i, p) in ValvePosition::ALL.into_iter().enumerate() {
+                *moved |= position_radio(ui, position, p, p.label(), momentary[i]);
             }
             section(ui, pal, "Case centrale");
             egui::ComboBox::from_id_salt("hp_centre")
@@ -418,18 +431,40 @@ fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, 
             ..
         } => {
             section(ui, pal, "Position (ou clic sur une case du symbole)");
-            *moved |= ui.radio_value(actuated, false, "repos (case de droite)").changed();
-            *moved |= ui.radio_value(actuated, true, "actionné (case de gauche)").changed();
+            *moved |= position_radio(ui, actuated, false, "repos (case de droite)", momentary[1]);
+            *moved |= position_radio(ui, actuated, true, "actionné (case de gauche)", momentary[0]);
             section(ui, pal, "Au repos");
             *edited |= ui.radio_value(normally_open, false, "normalement fermé").changed();
             *edited |= ui.radio_value(normally_open, true, "normalement ouvert").changed();
         }
         Params::Valve42 { actuated, .. } => {
             section(ui, pal, "Position (ou clic sur une case du symbole)");
-            *moved |= ui.radio_value(actuated, false, "repos (P→B, A→T)").changed();
-            *moved |= ui.radio_value(actuated, true, "actionné (P→A, B→T)").changed();
+            *moved |= position_radio(ui, actuated, false, "repos (P→B, A→T)", momentary[1]);
+            *moved |= position_radio(ui, actuated, true, "actionné (P→A, B→T)", momentary[0]);
         }
         _ => return,
+    }
+    section(ui, pal, "Commande type");
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("hp_commande_type")
+        .width(ui.available_width().min(280.0))
+        .selected_text(preset.map_or("personnalisée", |p| p.label(three)))
+        .show_ui(ui, |ui| {
+            for p in ControlPreset::ALL {
+                if ui.selectable_label(preset == Some(p), p.label(three)).clicked() {
+                    chosen = Some(p);
+                }
+            }
+        });
+    if let Some(p) = chosen {
+        if let Some(controls) = params.controls_mut() {
+            *controls = p.controls(three);
+            *edited = true;
+        }
+        // Un tiroir à ressort part de sa case de repos.
+        if let Some(rest) = params.rest_cell() {
+            *moved |= params.set_cell(rest);
+        }
     }
     let Some(controls) = params.controls_mut() else { return };
     section(ui, pal, "Commandes");

@@ -73,6 +73,9 @@ pub struct Document {
     pub message: Option<String>,
     /// Coulissement affiché de chaque distributeur (animé, repère local).
     pub valve_shifts: std::collections::HashMap<ComponentId, f32>,
+    /// Distributeur dont un bouton-poussoir est tenu (clic maintenu) : il
+    /// revient au repos au relâchement.
+    pub held: Option<ComponentId>,
     /// Simulation en cours (arrêtée : rien).
     pub run: Option<crate::simulation::Run>,
     /// Mesures de la dernière simulation arrêtée, gardées pour les courbes
@@ -97,6 +100,7 @@ impl Document {
             drag: Drag::None,
             message: None,
             valve_shifts: std::collections::HashMap::new(),
+            held: None,
             run: None,
             last_recording: None,
             undo: Vec::new(),
