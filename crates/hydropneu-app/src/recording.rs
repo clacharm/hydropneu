@@ -25,11 +25,20 @@ pub enum Unit {
     CmPerS,
     Rpm,
     Watt,
+    Degree,
 }
 
 impl Unit {
     /// Ordre des bandes, de haut en bas.
-    pub const ALL: [Unit; 6] = [Unit::Bar, Unit::Lpm, Unit::Watt, Unit::Mm, Unit::CmPerS, Unit::Rpm];
+    pub const ALL: [Unit; 7] = [
+        Unit::Bar,
+        Unit::Lpm,
+        Unit::Watt,
+        Unit::Mm,
+        Unit::CmPerS,
+        Unit::Degree,
+        Unit::Rpm,
+    ];
 
     pub fn symbol(self) -> &'static str {
         match self {
@@ -39,6 +48,7 @@ impl Unit {
             Unit::CmPerS => "cm/s",
             Unit::Rpm => "tr/min",
             Unit::Watt => "W",
+            Unit::Degree => "°",
         }
     }
 
@@ -51,6 +61,7 @@ impl Unit {
             Unit::CmPerS => "Vitesse de tige",
             Unit::Rpm => "Vitesse de rotation",
             Unit::Watt => "Puissance",
+            Unit::Degree => "Angle",
         }
     }
 
@@ -59,7 +70,7 @@ impl Unit {
         match self {
             Unit::Bar | Unit::Mm => 2,
             Unit::Lpm | Unit::CmPerS => 3,
-            Unit::Rpm | Unit::Watt => 1,
+            Unit::Rpm | Unit::Watt | Unit::Degree => 1,
         }
     }
 }
@@ -78,6 +89,8 @@ pub enum Probe {
     Tachometer,
     /// Wattmètre : puissance hydraulique qui le traverse.
     Power,
+    /// Vérin rotatif : angle de la palette.
+    Angle,
 }
 
 impl Probe {
@@ -89,6 +102,7 @@ impl Probe {
             Probe::RodSpeed => Unit::CmPerS,
             Probe::MotorSpeed | Probe::Tachometer => Unit::Rpm,
             Probe::Power => Unit::Watt,
+            Probe::Angle => Unit::Degree,
         }
     }
 
@@ -104,6 +118,7 @@ impl Probe {
                 _ => None,
             },
             Probe::Power => engine.power_w(circuit, id),
+            Probe::Angle => engine.rotation(id).map(|(a, _)| a),
         };
         v.unwrap_or(f64::NAN)
     }
@@ -136,7 +151,9 @@ impl Channel {
     /// Libellé court, dans la liste et les bulles : « MA1 », « V1 position ».
     pub fn label(&self) -> String {
         match self.probe {
-            Probe::Gauge | Probe::Flow | Probe::MotorSpeed | Probe::Tachometer | Probe::Power => self.tag.clone(),
+            Probe::Gauge | Probe::Flow | Probe::MotorSpeed | Probe::Tachometer | Probe::Power | Probe::Angle => {
+                self.tag.clone()
+            }
             Probe::RodPosition => format!("{} position", self.tag),
             Probe::RodSpeed => format!("{} vitesse", self.tag),
         }
@@ -151,6 +168,7 @@ impl Channel {
             Probe::RodSpeed => "vitesse tige",
             Probe::MotorSpeed | Probe::Tachometer => "vitesse",
             Probe::Power => "puissance",
+            Probe::Angle => "angle",
         };
         format!("{} {what} ({})", self.tag, self.unit().symbol())
     }
@@ -203,6 +221,7 @@ impl Recording {
                 ComponentKind::Wattmeter => push(c, Probe::Power),
                 ComponentKind::Tachometer => push(c, Probe::Tachometer),
                 ComponentKind::HydraulicMotor => push(c, Probe::MotorSpeed),
+                ComponentKind::RotaryActuator => push(c, Probe::Angle),
                 ComponentKind::SingleActingCylinder
                 | ComponentKind::DoubleActingCylinder
                 | ComponentKind::DoubleRodCylinder

@@ -50,6 +50,12 @@ pub fn sonic_flow_nlpm(section_mm2: f64, upstream_bar: f64) -> f64 {
     section_mm2 / 5.0 * (upstream_bar + 1.01325) * 60.0
 }
 
+/// Couple théorique d'un moteur ou d'un vérin rotatif (N·m) : Δp · V / 2π,
+/// cylindrée par tour en cm³ et pression en bar.
+pub fn motor_torque_nm(displacement_cm3: f64, pressure_bar: f64) -> f64 {
+    pressure_bar * 1.0e5 * displacement_cm3 * 1.0e-6 / std::f64::consts::TAU
+}
+
 /// Puissance hydraulique (W).
 pub fn hydraulic_power_w(pressure_bar: f64, flow_lpm: f64) -> f64 {
     pressure_bar * 1.0e5 * flow_lpm / 60_000.0

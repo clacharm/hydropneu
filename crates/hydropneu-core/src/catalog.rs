@@ -13,6 +13,7 @@ pub enum ComponentKind {
     ElectricMotor,
     ThermalEngine,
     FixedPump,
+    VariablePump,
     Valve22,
     Valve32,
     Valve42,
@@ -22,13 +23,17 @@ pub enum ComponentKind {
     ReliefValve,
     SequenceValve,
     PressureReducingValve,
+    CounterbalanceValve,
     Throttle,
     FlowRestrictor,
     FlowRegulator,
+    ShutoffValve,
+    FlowDivider,
     SingleActingCylinder,
     DoubleActingCylinder,
     DoubleRodCylinder,
     HydraulicMotor,
+    RotaryActuator,
     Tank,
     Filter,
     Accumulator,
@@ -205,6 +210,22 @@ const SINGLE_ACTING_PORTS: &[PortSpec] = &[hyd("cap", "chambre côté fond")];
 const DOUBLE_ROD_PORTS: &[PortSpec] = &[hyd("a", "chambre basse"), hyd("b", "chambre haute")];
 const MOTOR_HYD_PORTS: &[PortSpec] = &[hyd("A", "A"), hyd("B", "B")];
 const VALVE43_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("T", "T"), hyd("A", "A"), hyd("B", "B")];
+/// 4/3 : X et Y, pilotages hydrauliques gauche et droit, présents si la
+/// commande de ce côté est un pilotage (voir [`Params::has_port`]).
+const VALVE43_PILOT_PORTS: &[PortSpec] = &[
+    hyd("P", "P"),
+    hyd("T", "T"),
+    hyd("A", "A"),
+    hyd("B", "B"),
+    hyd("X", "pilotage X"),
+    hyd("Y", "pilotage Y"),
+];
+const DIVIDER_PORTS: &[PortSpec] = &[hyd("P", "P (entrée)"), hyd("A", "A"), hyd("B", "B")];
+const COUNTERBALANCE_PORTS: &[PortSpec] = &[
+    hyd("in", "côté vérin"),
+    hyd("out", "côté distributeur"),
+    hyd("X", "pilotage X"),
+];
 const VALVE32_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("T", "T"), hyd("A", "A")];
 const VALVE22_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("A", "A")];
 const INLINE_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sortie")];
@@ -249,10 +270,11 @@ const VACUUM_PORTS: &[PortSpec] = &[
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 43] = [
+    pub const ALL: [ComponentKind; 48] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
+        ComponentKind::VariablePump,
         ComponentKind::Valve43,
         ComponentKind::Valve42,
         ComponentKind::Valve32,
@@ -262,13 +284,17 @@ impl ComponentKind {
         ComponentKind::ReliefValve,
         ComponentKind::SequenceValve,
         ComponentKind::PressureReducingValve,
+        ComponentKind::CounterbalanceValve,
         ComponentKind::FlowRestrictor,
         ComponentKind::Throttle,
         ComponentKind::FlowRegulator,
+        ComponentKind::ShutoffValve,
+        ComponentKind::FlowDivider,
         ComponentKind::DoubleActingCylinder,
         ComponentKind::SingleActingCylinder,
         ComponentKind::DoubleRodCylinder,
         ComponentKind::HydraulicMotor,
+        ComponentKind::RotaryActuator,
         ComponentKind::Tank,
         ComponentKind::Filter,
         ComponentKind::Accumulator,
@@ -300,6 +326,11 @@ impl ComponentKind {
             ComponentKind::ElectricMotor => "Moteur électrique",
             ComponentKind::ThermalEngine => "Moteur thermique",
             ComponentKind::FixedPump => "Pompe à cylindrée fixe",
+            ComponentKind::VariablePump => "Pompe à cylindrée variable",
+            ComponentKind::CounterbalanceValve => "Valve d'équilibrage",
+            ComponentKind::ShutoffValve => "Robinet d'arrêt",
+            ComponentKind::FlowDivider => "Diviseur de débit",
+            ComponentKind::RotaryActuator => "Vérin rotatif",
             ComponentKind::Valve22 => "Distributeur 2/2",
             ComponentKind::Valve32 => "Distributeur 3/2",
             ComponentKind::Valve42 => "Distributeur 4/2",
@@ -349,6 +380,11 @@ impl ComponentKind {
             ComponentKind::ElectricMotor => "Moteur\nélectrique",
             ComponentKind::ThermalEngine => "Moteur\nthermique",
             ComponentKind::FixedPump => "Pompe",
+            ComponentKind::VariablePump => "Pompe\nvariable",
+            ComponentKind::CounterbalanceValve => "Valve\nd'équilibrage",
+            ComponentKind::ShutoffValve => "Robinet\nd'arrêt",
+            ComponentKind::FlowDivider => "Diviseur\nde débit",
+            ComponentKind::RotaryActuator => "Vérin\nrotatif",
             ComponentKind::Valve22 => "Distributeur\n2/2",
             ComponentKind::Valve32 => "Distributeur\n3/2",
             ComponentKind::Valve42 => "Distributeur\n4/2",
@@ -397,7 +433,11 @@ impl ComponentKind {
         match self {
             ComponentKind::ElectricMotor => "ME",
             ComponentKind::ThermalEngine => "MT",
-            ComponentKind::FixedPump => "P",
+            ComponentKind::FixedPump | ComponentKind::VariablePump => "P",
+            ComponentKind::CounterbalanceValve => "VEQ",
+            ComponentKind::ShutoffValve => "RA",
+            ComponentKind::FlowDivider => "DD",
+            ComponentKind::RotaryActuator => "VR",
             ComponentKind::Valve22 | ComponentKind::Valve32 | ComponentKind::Valve42 | ComponentKind::Valve43 => "DIS",
             ComponentKind::CheckValve => "CAR",
             ComponentKind::PilotCheckValve => "CAP",
@@ -454,14 +494,16 @@ impl ComponentKind {
     pub fn family(self) -> Family {
         use ComponentKind as K;
         match self {
-            K::ElectricMotor | K::ThermalEngine | K::FixedPump => Family::Sources,
+            K::ElectricMotor | K::ThermalEngine | K::FixedPump | K::VariablePump => Family::Sources,
             K::Valve22 | K::Valve32 | K::Valve42 | K::Valve43 => Family::Distribution,
             K::CheckValve | K::PilotCheckValve => Family::Blocking,
-            K::ReliefValve | K::SequenceValve | K::PressureReducingValve => Family::Pressure,
-            K::Throttle | K::FlowRestrictor | K::FlowRegulator => Family::Flow,
-            K::SingleActingCylinder | K::DoubleActingCylinder | K::DoubleRodCylinder | K::HydraulicMotor => {
-                Family::Actuators
-            }
+            K::ReliefValve | K::SequenceValve | K::PressureReducingValve | K::CounterbalanceValve => Family::Pressure,
+            K::Throttle | K::FlowRestrictor | K::FlowRegulator | K::ShutoffValve | K::FlowDivider => Family::Flow,
+            K::SingleActingCylinder
+            | K::DoubleActingCylinder
+            | K::DoubleRodCylinder
+            | K::HydraulicMotor
+            | K::RotaryActuator => Family::Actuators,
             K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
             K::Tee => Family::Fittings,
             K::PressureGauge | K::FlowMeter | K::Tachometer | K::Wattmeter => Family::Measurement,
@@ -481,14 +523,17 @@ impl ComponentKind {
         use ComponentKind as K;
         match self {
             K::ElectricMotor | K::ThermalEngine => MOTOR_PORTS,
-            K::FixedPump => PUMP_PORTS,
+            K::FixedPump | K::VariablePump => PUMP_PORTS,
             K::Tank | K::Accumulator => ONE_PORT,
             K::PressureGauge => GAUGE_PORTS,
             K::DoubleActingCylinder => CYLINDER_PORTS,
             K::SingleActingCylinder => SINGLE_ACTING_PORTS,
             K::DoubleRodCylinder => DOUBLE_ROD_PORTS,
-            K::HydraulicMotor => MOTOR_HYD_PORTS,
-            K::Valve43 | K::Valve42 => VALVE43_PORTS,
+            K::HydraulicMotor | K::RotaryActuator => MOTOR_HYD_PORTS,
+            K::Valve43 => VALVE43_PILOT_PORTS,
+            K::Valve42 => VALVE43_PORTS,
+            K::FlowDivider => DIVIDER_PORTS,
+            K::CounterbalanceValve => COUNTERBALANCE_PORTS,
             K::Valve32 => VALVE32_PORTS,
             K::Valve22 => VALVE22_PORTS,
             K::PilotCheckValve => PILOT_CHECK_PORTS,
@@ -499,6 +544,7 @@ impl ComponentKind {
             | K::Throttle
             | K::FlowRestrictor
             | K::FlowRegulator
+            | K::ShutoffValve
             | K::Filter => INLINE_PORTS,
             K::FlowMeter => FLOW_METER_PORTS,
             // Le tachymètre désigne l'arbre mesuré dans ses propriétés.
@@ -539,6 +585,29 @@ impl ComponentKind {
                 displacement_cm3: 5.0,
                 volumetric_efficiency_pct: 92.0,
                 mechanical_efficiency_pct: 97.0,
+            },
+            K::VariablePump => Params::VariablePump {
+                displacement_cm3: 10.0,
+                setting_pct: 100.0,
+                compensated: false,
+                compensator_bar: 80.0,
+                volumetric_efficiency_pct: 92.0,
+                mechanical_efficiency_pct: 97.0,
+            },
+            K::CounterbalanceValve => Params::CounterbalanceValve {
+                set_pressure_bar: 100.0,
+                pilot_ratio: 4.0,
+            },
+            K::ShutoffValve => Params::ShutoffValve {
+                section_mm2: 20.0,
+                opening_pct: 100.0,
+            },
+            K::FlowDivider => Params::FlowDivider { split_pct: 50.0 },
+            K::RotaryActuator => Params::RotaryActuator {
+                displacement_cm3: 100.0,
+                angle_deg: 180.0,
+                load_torque_nm: 20.0,
+                inertia_kgm2: 0.05,
             },
             K::Valve22 => Params::Valve22 {
                 normally_open: false,
@@ -891,6 +960,13 @@ impl ControlPreset {
                 ControlPreset::PilotSpring,
                 ControlPreset::DoublePilot,
             ]
+        } else if kind == ComponentKind::Valve43 {
+            &[
+                ControlPreset::Levers,
+                ControlPreset::PushButtonSpring,
+                ControlPreset::Bistable,
+                ControlPreset::PilotSpring,
+            ]
         } else {
             &[
                 ControlPreset::Levers,
@@ -907,7 +983,7 @@ impl ControlPreset {
             (ControlPreset::PushButtonSpring, true) => "boutons-poussoirs, centrage par ressorts",
             (ControlPreset::Bistable, _) => "bistable : deux boutons-poussoirs",
             (ControlPreset::PilotSpring, false) => "pilotage pneumatique, rappel par ressort",
-            (ControlPreset::PilotSpring, true) => "pilotages pneumatiques, centrage par ressorts",
+            (ControlPreset::PilotSpring, true) => "pilotages par la pression, centrage par ressorts",
             (ControlPreset::DoublePilot, _) => "bistable : double pilotage pneumatique",
         }
     }
@@ -963,6 +1039,44 @@ pub enum Params {
         displacement_cm3: f64,
         volumetric_efficiency_pct: f64,
         mechanical_efficiency_pct: f64,
+    },
+    /// Pompe à cylindrée variable : cylindrée maximale, réglage en % ;
+    /// compensée, sa cylindrée s'annule quand la pression de refoulement
+    /// atteint `compensator_bar`.
+    VariablePump {
+        displacement_cm3: f64,
+        setting_pct: f64,
+        #[serde(default)]
+        compensated: bool,
+        compensator_bar: f64,
+        volumetric_efficiency_pct: f64,
+        mechanical_efficiency_pct: f64,
+    },
+    /// Valve d'équilibrage : clapet libre vers le vérin (sortie → entrée) ;
+    /// du vérin vers le distributeur, s'ouvre quand p_entrée + rapport ·
+    /// p_X atteint le tarage (charge motrice retenue).
+    CounterbalanceValve {
+        set_pressure_bar: f64,
+        pilot_ratio: f64,
+    },
+    /// Robinet d'arrêt (vanne) : section pleine ouverture et ouverture en %.
+    ShutoffValve {
+        section_mm2: f64,
+        opening_pct: f64,
+    },
+    /// Diviseur de débit à engrenages : deux éléments liés sur un arbre, la
+    /// part `split_pct` du débit d'entrée vers A, le reste vers B, quelles
+    /// que soient les charges.
+    FlowDivider {
+        split_pct: f64,
+    },
+    /// Vérin rotatif (à palette) : cylindrée par tour, angle de rotation,
+    /// couple résistant, inertie de la charge.
+    RotaryActuator {
+        displacement_cm3: f64,
+        angle_deg: f64,
+        load_torque_nm: f64,
+        inertia_kgm2: f64,
     },
     #[serde(rename = "valve22")]
     Valve22 {
@@ -1183,6 +1297,11 @@ impl Params {
             Params::ElectricMotor { .. } => K::ElectricMotor,
             Params::ThermalEngine { .. } => K::ThermalEngine,
             Params::FixedPump { .. } => K::FixedPump,
+            Params::VariablePump { .. } => K::VariablePump,
+            Params::CounterbalanceValve { .. } => K::CounterbalanceValve,
+            Params::ShutoffValve { .. } => K::ShutoffValve,
+            Params::FlowDivider { .. } => K::FlowDivider,
+            Params::RotaryActuator { .. } => K::RotaryActuator,
             Params::Valve22 { .. } => K::Valve22,
             Params::Valve32 { .. } => K::Valve32,
             Params::Valve42 { .. } => K::Valve42,
@@ -1233,10 +1352,12 @@ impl Params {
         let pilot = |side: &Side| side.command == Command::Pilot;
         match (self, id) {
             (Params::PneuValve32 { controls, .. }, "12")
+            | (Params::Valve43 { controls, .. }, "X")
             | (Params::PneuValve52 { controls, .. } | Params::PneuValve53 { controls, .. }, "14") => {
                 pilot(&controls.left)
             }
             (Params::PneuValve32 { controls, .. }, "10")
+            | (Params::Valve43 { controls, .. }, "Y")
             | (Params::PneuValve52 { controls, .. } | Params::PneuValve53 { controls, .. }, "12") => {
                 pilot(&controls.right)
             }
@@ -1244,12 +1365,13 @@ impl Params {
         }
     }
 
-    /// Distributeur pneumatique dont la position suit des signaux (pilotage,
-    /// galet) : le moteur de calcul le manœuvre lui-même.
+    /// Distributeur dont la position suit des signaux (pilotage, galet) :
+    /// le moteur de calcul le manœuvre lui-même.
     pub fn is_automatic(&self) -> bool {
         let auto = |s: &Side| matches!(s.command, Command::Pilot | Command::Roller);
         match self {
-            Params::PneuValve32 { controls, .. }
+            Params::Valve43 { controls, .. }
+            | Params::PneuValve32 { controls, .. }
             | Params::PneuValve52 { controls, .. }
             | Params::PneuValve53 { controls, .. } => auto(&controls.left) || auto(&controls.right),
             _ => false,
@@ -1271,9 +1393,10 @@ impl Params {
         }
     }
 
-    /// Orifices de pilotage gauche et droit d'un distributeur pneumatique.
+    /// Orifices de pilotage gauche et droit d'un distributeur.
     pub fn pilot_ports(&self) -> Option<(&'static str, &'static str)> {
         match self {
+            Params::Valve43 { .. } => Some(("X", "Y")),
             Params::PneuValve32 { .. } => Some(("12", "10")),
             Params::PneuValve52 { .. } | Params::PneuValve53 { .. } => Some(("14", "12")),
             _ => None,
@@ -1307,6 +1430,46 @@ impl Params {
                 field("Cylindrée", "cm³/tr", displacement_cm3, 0.1, 500.0),
                 field("Rendement volumétrique", "%", volumetric_efficiency_pct, 50.0, 100.0),
                 field("Rendement mécanique", "%", mechanical_efficiency_pct, 50.0, 100.0),
+            ],
+            Params::VariablePump {
+                displacement_cm3,
+                setting_pct,
+                compensator_bar,
+                volumetric_efficiency_pct,
+                mechanical_efficiency_pct,
+                ..
+            } => vec![
+                field("Cylindrée maximale", "cm³/tr", displacement_cm3, 0.1, 500.0),
+                field("Réglage de la cylindrée", "%", setting_pct, 0.0, 100.0),
+                field("Tarage du compensateur", "bar", compensator_bar, 5.0, 400.0),
+                field("Rendement volumétrique", "%", volumetric_efficiency_pct, 50.0, 100.0),
+                field("Rendement mécanique", "%", mechanical_efficiency_pct, 50.0, 100.0),
+            ],
+            Params::CounterbalanceValve {
+                set_pressure_bar,
+                pilot_ratio,
+            } => vec![
+                field("Tarage", "bar", set_pressure_bar, 5.0, 400.0),
+                field("Rapport de pilotage", "", pilot_ratio, 1.0, 20.0),
+            ],
+            Params::ShutoffValve {
+                section_mm2,
+                opening_pct,
+            } => vec![
+                field("Section pleine ouverture", "mm²", section_mm2, 0.1, 500.0),
+                field("Ouverture", "%", opening_pct, 0.0, 100.0),
+            ],
+            Params::FlowDivider { split_pct } => vec![field("Part du débit vers A", "%", split_pct, 10.0, 90.0)],
+            Params::RotaryActuator {
+                displacement_cm3,
+                angle_deg,
+                load_torque_nm,
+                inertia_kgm2,
+            } => vec![
+                field("Cylindrée", "cm³/tr", displacement_cm3, 1.0, 5000.0),
+                field("Angle de rotation", "°", angle_deg, 10.0, 360.0),
+                field("Couple résistant", "N·m", load_torque_nm, 0.0, 10_000.0),
+                field("Inertie de la charge", "kg·m²", inertia_kgm2, 0.001, 100.0),
             ],
             Params::CheckValve { cracking_pressure_bar } => {
                 vec![field("Pression d'ouverture", "bar", cracking_pressure_bar, 0.0, 50.0)]
@@ -1635,8 +1798,14 @@ mod tests {
         *v.controls_mut().unwrap() = ControlPreset::PilotSpring.controls(false);
         assert!(v.has_port("12") && !v.has_port("10"));
         assert_eq!(v.rest_cell(), Some(1));
-        // Les commandes pneumatiques ne sont pas proposées en hydraulique.
-        assert!(!ControlPreset::for_kind(ComponentKind::Valve43).contains(&ControlPreset::PilotSpring));
+        // Les commandes pneumatiques ne sont pas proposées en hydraulique,
+        // sauf le pilotage du 4/3 (orifices X et Y).
+        assert!(!ControlPreset::for_kind(ComponentKind::Valve42).contains(&ControlPreset::PilotSpring));
+        let mut v = ComponentKind::Valve43.default_params();
+        assert!(!v.has_port("X") && v.ports().count() == 4);
+        *v.controls_mut().unwrap() = ControlPreset::PilotSpring.controls(true);
+        assert!(v.has_port("X") && v.has_port("Y") && v.is_automatic());
+        assert_eq!(v.rest_cell(), Some(1));
     }
 
     #[test]

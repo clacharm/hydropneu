@@ -9,7 +9,7 @@ pub mod svg;
 
 use hydropneu_core::{
     Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, PneuCenter, Rotation, Side,
-    ValveCenter, ValvePosition, Workspace,
+    ValveCenter, ValvePosition,
 };
 
 /// Point dans le repère local, en pas de grille.
@@ -431,6 +431,101 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             out.push(Prim::Polygon {
                 pts: vec![[0.0, -3.0], [-1.2, -1.2], [1.2, -1.2]],
                 fill: Paint::Ink,
+            });
+        }
+        Params::VariablePump { compensated, .. } => {
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 3.0,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            out.push(Prim::Polygon {
+                pts: vec![[0.0, -3.0], [-1.2, -1.2], [1.2, -1.2]],
+                fill: Paint::Ink,
+            });
+            // Cylindrée variable : flèche oblique au travers.
+            arrow([-2.8, 2.8], [2.8, -2.8], Line::Thin, &mut out);
+            if *compensated {
+                // Compensateur de pression : ressort réglé par la pression
+                // de refoulement.
+                spring(3.0, 1.0, 0.0, &mut out);
+                out.push(polyline(&[[0.9, -2.85], [5.5, -2.85], [5.5, -0.9]], Line::Dashed));
+            }
+        }
+        Params::CounterbalanceValve { .. } => {
+            inline_stubs(2.0, &mut out);
+            out.push(rect([-2.0, -2.0], [2.0, 2.0], Line::Normal, Some(Paint::Background)));
+            arrow([0.8, -1.4], [0.8, 1.4], Line::Normal, &mut out);
+            // Pilotage interne (pression de la charge) et externe (X).
+            out.push(polyline(&[[0.0, -2.6], [-1.2, -2.6], [-1.2, -2.0]], Line::Dashed));
+            out.push(seg([-3.0, 0.0], [-2.0, 0.0], Line::Dashed));
+            adjustable_spring(&mut out);
+            // Clapet libre vers le vérin.
+            bypass_check_valve(6.6, 2.6, &mut out);
+        }
+        Params::ShutoffValve { opening_pct, .. } => {
+            inline_stubs(1.8, &mut out);
+            let fill = if *opening_pct <= 0.0 {
+                Paint::Ink
+            } else {
+                Paint::Background
+            };
+            for sy in [-1.0_f32, 1.0] {
+                let pts = vec![[-1.2, 1.8 * sy], [1.2, 1.8 * sy], [0.0, 0.0]];
+                out.push(Prim::Polygon { pts: pts.clone(), fill });
+                out.push(Prim::Polyline {
+                    pts,
+                    closed: true,
+                    line: Line::Normal,
+                });
+            }
+            // Volant de manœuvre.
+            out.push(seg([0.0, 0.0], [2.2, 0.0], Line::Normal));
+            out.push(seg([2.2, -1.0], [2.2, 1.0], Line::Normal));
+        }
+        Params::FlowDivider { .. } => {
+            out.push(rect([-3.0, -2.0], [3.0, 2.0], Line::Normal, Some(Paint::Background)));
+            out.push(seg([0.0, 3.0], [0.0, 0.8], Line::Normal));
+            out.push(seg([-2.0, 0.8], [2.0, 0.8], Line::Normal));
+            for x in [-2.0_f32, 2.0] {
+                out.push(seg([x, -2.0], [x, -3.0], Line::Normal));
+                // Étranglement et sens du débit dans chaque branche.
+                out.push(polyline(
+                    &[[x - 0.7, 0.3], [x - 0.3, -0.2], [x - 0.7, -0.7]],
+                    Line::Thin,
+                ));
+                out.push(polyline(
+                    &[[x + 0.7, 0.3], [x + 0.3, -0.2], [x + 0.7, -0.7]],
+                    Line::Thin,
+                ));
+                arrow([x, 0.8], [x, -2.0], Line::Normal, &mut out);
+            }
+        }
+        Params::RotaryActuator { .. } => {
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 3.0,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            for x in [-2.0_f32, 2.0] {
+                out.push(seg([x, 2.24], [x, 3.0], Line::Normal));
+            }
+            // Rotation limitée : arc fléché aux deux bouts.
+            let pts = arc([0.0, 0.0], 2.2, -2.6, -0.54);
+            out.push(polyline(&pts, Line::Thin));
+            for (tip, back) in [(pts[0], pts[1]), (pts[8], pts[7])] {
+                arrow(back, tip, Line::Thin, &mut out);
+            }
+            // Palette : sa position suit l'angle (0 à gauche, 1 à droite).
+            let a = std::f32::consts::PI * (1.0 + dynamic.extension.clamp(0.0, 1.0));
+            out.push(seg([0.0, 0.0], [1.6 * a.cos(), 1.6 * a.sin()], Line::Normal));
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 0.35,
+                line: Line::Thin,
+                fill: Some(Paint::Ink),
             });
         }
         Params::HydraulicMotor { .. } => {
@@ -886,10 +981,7 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
     if dynamic.valve_shift != 0.0 && !cells(params.kind()).is_empty() {
         out.iter_mut().for_each(|p| translate(p, dynamic.valve_shift));
         // Les orifices de pilotage restent en place : la ligne s'allonge.
-        if let Some(c) = params
-            .controls()
-            .filter(|_| params.kind().in_workspace(Workspace::Pneumatic))
-        {
+        if let Some(c) = params.controls().filter(|_| params.pilot_ports().is_some()) {
             let cs = cells(params.kind());
             let (left, right) = (cs[0] - COMMAND_W, cs[cs.len() - 1] + 6.0 + COMMAND_W);
             for (sd, x) in [(c.left, left), (c.right, right)] {
@@ -1027,9 +1119,17 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
     use ComponentKind as K;
     let v = match (kind, port) {
         (K::ElectricMotor | K::ThermalEngine, "shaft") => [3.0, 0.0],
-        (K::FixedPump, "shaft") => [-3.0, 0.0],
-        (K::FixedPump, "out") => [0.0, -3.0],
-        (K::FixedPump, "in") => [0.0, 3.0],
+        (K::FixedPump | K::VariablePump, "shaft") => [-3.0, 0.0],
+        (K::FixedPump | K::VariablePump, "out") => [0.0, -3.0],
+        (K::FixedPump | K::VariablePump, "in") => [0.0, 3.0],
+        (K::RotaryActuator, "A") => [-2.0, 3.0],
+        (K::RotaryActuator, "B") => [2.0, 3.0],
+        (K::FlowDivider, "P") => [0.0, 3.0],
+        (K::FlowDivider, "A") => [-2.0, -3.0],
+        (K::FlowDivider, "B") => [2.0, -3.0],
+        (K::CounterbalanceValve, "X") => [-3.0, 0.0],
+        (K::Valve43, "X") => [-12.0, 0.0],
+        (K::Valve43, "Y") => [12.0, 0.0],
         (K::HydraulicMotor, "A") => [0.0, -3.0],
         (K::HydraulicMotor, "B") => [0.0, 3.0],
         (K::Tank | K::Accumulator, "port") => [0.0, 0.0],
@@ -1061,7 +1161,9 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::FlowRegulator
             | K::Filter
             | K::FlowMeter
-            | K::Wattmeter,
+            | K::Wattmeter
+            | K::CounterbalanceValve
+            | K::ShutoffValve,
             "in",
         ) => [0.0, -3.0],
         (
@@ -1075,7 +1177,9 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::FlowRegulator
             | K::Filter
             | K::FlowMeter
-            | K::Wattmeter,
+            | K::Wattmeter
+            | K::CounterbalanceValve
+            | K::ShutoffValve,
             "out",
         ) => [0.0, 3.0],
         (K::Tee, "1" | "2" | "3") => [0.0, 0.0],
@@ -1121,6 +1225,11 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
     use ComponentKind as K;
     match kind {
         K::ElectricMotor | K::ThermalEngine | K::FixedPump => [-3.0, -3.0, 3.0, 3.0],
+        K::VariablePump => [-3.0, -3.0, 5.6, 3.0],
+        K::CounterbalanceValve => [-3.0, -3.0, 7.5, 3.0],
+        K::ShutoffValve => [-1.2, -3.0, 2.2, 3.0],
+        K::FlowDivider => [-3.0, -3.0, 3.0, 3.0],
+        K::RotaryActuator => [-3.0, -3.0, 3.0, 3.0],
         K::HydraulicMotor => [-3.0, -3.0, 4.5, 3.0],
         K::Tank => [-2.5, 0.0, 2.5, 2.5],
         K::Accumulator => [-1.6, -7.0, 1.6, 0.0],
@@ -1177,7 +1286,8 @@ pub fn port_axis(kind: ComponentKind, port: &str, rotation: Rotation) -> Option<
     use ComponentKind as K;
     let local = match (kind, port) {
         (K::Tee, _) => return None,
-        (K::ElectricMotor | K::ThermalEngine | K::FixedPump, "shaft") => Axis::Horizontal,
+        (K::ElectricMotor | K::ThermalEngine | K::FixedPump | K::VariablePump, "shaft") => Axis::Horizontal,
+        (K::CounterbalanceValve, "X") | (K::Valve43, "X" | "Y") => Axis::Horizontal,
         (
             K::DoubleActingCylinder
             | K::SingleActingCylinder

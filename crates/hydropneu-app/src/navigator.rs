@@ -120,6 +120,7 @@ pub(crate) fn shafts(circuit: &Circuit) -> Vec<(ComponentId, String)> {
                 c.kind(),
                 ComponentKind::HydraulicMotor
                     | ComponentKind::FixedPump
+                    | ComponentKind::VariablePump
                     | ComponentKind::ElectricMotor
                     | ComponentKind::ThermalEngine
             )
@@ -167,6 +168,76 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             let q = calc::pump_flow_lpm(displacement_cm3, n, volumetric_efficiency_pct);
             vec![format!("Débit réel : {} L/min à {} tr/min", fr(q, 2), fr(n, 0))]
         }
+        Params::VariablePump {
+            displacement_cm3,
+            setting_pct,
+            compensated,
+            compensator_bar,
+            volumetric_efficiency_pct,
+            ..
+        } => {
+            let n = driving_speed(circuit, id);
+            let q = calc::pump_flow_lpm(displacement_cm3 * setting_pct / 100.0, n, volumetric_efficiency_pct);
+            let mut lines = vec![format!(
+                "Cylindrée réglée : {} cm³/tr ; débit réel : {} L/min à {} tr/min",
+                fr(displacement_cm3 * setting_pct / 100.0, 2),
+                fr(q, 2),
+                fr(n, 0)
+            )];
+            if compensated {
+                lines.push(format!(
+                    "Débit annulé vers {} bar : la pompe ne débite que ce que le circuit consomme",
+                    fr(compensator_bar, 0)
+                ));
+            }
+            lines
+        }
+        Params::CounterbalanceValve {
+            set_pressure_bar,
+            pilot_ratio,
+        } => vec![
+            format!(
+                "S'ouvre quand p(vérin) + {} × p(X) atteint {} bar",
+                fr(pilot_ratio, 1),
+                fr(set_pressure_bar, 0)
+            ),
+            format!(
+                "Charge seule : {} bar ; pilotage seul : {} bar",
+                fr(set_pressure_bar, 0),
+                fr(set_pressure_bar / pilot_ratio.max(1.0), 1)
+            ),
+        ],
+        Params::FlowDivider { split_pct } => vec![format!(
+            "Q(A) = {} % de Q(P), Q(B) = {} %, quelles que soient les charges",
+            fr(split_pct, 0),
+            fr(100.0 - split_pct, 0)
+        )],
+        Params::RotaryActuator {
+            displacement_cm3,
+            angle_deg,
+            ..
+        } => {
+            let per_bar = calc::motor_torque_nm(displacement_cm3, 1.0);
+            vec![
+                format!(
+                    "Couple théorique : {} N·m sous 100 bar (C = Δp · V / 2π)",
+                    fr(per_bar * 100.0, 1)
+                ),
+                format!(
+                    "Volume pour {} ° : {} cm³",
+                    fr(angle_deg, 0),
+                    fr(displacement_cm3 * angle_deg / 360.0, 1)
+                ),
+            ]
+        }
+        Params::ShutoffValve {
+            section_mm2,
+            opening_pct,
+        } => vec![if opening_pct <= 0.0 {
+            "Fermé : plus aucun passage".to_owned()
+        } else {
+            format!("Section ouverte : {} mm²", fr(section_mm2 * opening_pct / 100.0, 2))
+        }],
         Params::DoubleActingCylinder {
             piston_diameter_mm,
             rod_diameter_mm,
@@ -414,6 +485,12 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                         ui.end_row();
                     }
                 });
+        }
+        if let Params::VariablePump { compensated, .. } = &mut comp.params {
+            edited |= ui
+                .checkbox(compensated, "Compensateur de pression")
+                .on_hover_text("La cylindrée s'annule quand le refoulement atteint le tarage du compensateur")
+                .changed();
         }
         if let Params::DoubleActingCylinder {
             driving_load,

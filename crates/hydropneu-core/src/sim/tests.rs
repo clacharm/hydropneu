@@ -311,3 +311,184 @@ fn wattmeter_and_tachometer() {
     assert!(within(sim.shaft_speed_rpm(pump).unwrap(), 1500.0, 0.01));
     assert_eq!(sim.shaft_speed_rpm(tacho), None);
 }
+
+/// Avance pas à pas (1 ms) en recopiant les distributeurs automatiques dans
+/// le montage, comme l'application.
+fn run_auto(sim: &mut Simulation, c: &mut Circuit, seconds: f64) {
+    for _ in 0..(seconds * 1000.0).round() as usize {
+        sim.advance(c, 0.001).unwrap();
+        for (id, cell) in sim.valve_cells().collect::<Vec<_>>() {
+            if let Some(v) = c.component_mut(id) {
+                v.params.set_cell(cell);
+            }
+        }
+    }
+}
+
+fn set_cell(c: &mut Circuit, id: ComponentId, cell: usize) {
+    c.component_mut(id).unwrap().params.set_cell(cell);
+}
+
+#[test]
+fn a_compensated_pump_stops_delivering_at_its_setting() {
+    let mut c = crate::examples::hydraulique3();
+    let pump = find(&c, K::VariablePump);
+    let relief = find(&c, K::ReliefValve);
+    let gauge = find(&c, K::PressureGauge);
+    let shutoff = find(&c, K::ShutoffValve);
+    if let Some(Params::ShutoffValve { opening_pct, .. }) = c.component_mut(shutoff).map(|x| &mut x.params) {
+        *opening_pct = 0.0;
+    }
+    // Centre fermé : la pompe tient 80 bar sans rien envoyer au limiteur.
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 1.0).unwrap();
+    let p = sim.pressure_bar(&c, &PortRef::new(pump, "out")).unwrap();
+    assert!((78.0..=80.5).contains(&p), "{p} bar");
+    let q_relief = sim.flow_lpm(&c, &PortRef::new(relief, "in")).unwrap();
+    let q_pump = -sim.flow_lpm(&c, &PortRef::new(pump, "out")).unwrap();
+    assert!(
+        q_relief.abs() < 0.05 && q_pump.abs() < 0.05,
+        "limiteur {q_relief}, pompe {q_pump} L/min"
+    );
+    // Robinet fermé : le manomètre ne voit rien ; ouvert, il lit 80 bar.
+    assert!(sim.pressure_bar(&c, &PortRef::new(gauge, "port")).unwrap().abs() < 0.5);
+    if let Some(Params::ShutoffValve { opening_pct, .. }) = c.component_mut(shutoff).map(|x| &mut x.params) {
+        *opening_pct = 100.0;
+    }
+    sim.advance(&c, 0.2).unwrap();
+    let read = sim.pressure_bar(&c, &PortRef::new(gauge, "port")).unwrap();
+    assert!(within(read, p, 1.0), "manomètre {read} bar");
+    // Sortie de tige : tout le débit, puis la moitié à 50 % de cylindrée.
+    let cyl = find(&c, K::DoubleActingCylinder);
+    set_valve(&mut c, ValvePosition::Left);
+    sim.advance(&c, 1.0).unwrap();
+    let full = calc::rod_speed_cm_s(6.9, calc::disc_area_cm2(100.0)) * 10.0;
+    let v = sim.rod(cyl).unwrap().velocity_mm_s;
+    assert!(within(v, full, 2.0), "{v} mm/s au lieu de {full}");
+    if let Some(Params::VariablePump { setting_pct, .. }) = c.component_mut(pump).map(|x| &mut x.params) {
+        *setting_pct = 50.0;
+    }
+    sim.advance(&c, 1.0).unwrap();
+    let v = sim.rod(cyl).unwrap().velocity_mm_s;
+    assert!(within(v, full / 2.0, 2.0), "{v} mm/s au lieu de {}", full / 2.0);
+}
+
+#[test]
+fn a_counterbalance_valve_holds_back_the_driving_load() {
+    let descent = |set_bar: f64| {
+        let mut c = crate::examples::hydraulique2();
+        let balance = find(&c, K::CounterbalanceValve);
+        if let Some(Params::CounterbalanceValve { set_pressure_bar, .. }) =
+            c.component_mut(balance).map(|x| &mut x.params)
+        {
+            *set_pressure_bar = set_bar;
+        }
+        let cyl = find(&c, K::DoubleActingCylinder);
+        set_valve(&mut c, ValvePosition::Left);
+        let mut sim = Simulation::new(&c);
+        sim.advance(&c, 4.0).unwrap();
+        let up = sim.rod(cyl).unwrap();
+        set_valve(&mut c, ValvePosition::Right);
+        sim.advance(&c, 0.3).unwrap();
+        let rod_bar = sim.pressure_bar(&c, &PortRef::new(cyl, "rod")).unwrap();
+        (up, sim.rod(cyl).unwrap().velocity_mm_s, rod_bar)
+    };
+    // Montée au débit de la pompe, par le clapet.
+    let (up, v, rod_bar) = descent(35.0);
+    let rise = calc::rod_speed_cm_s(6.9, calc::disc_area_cm2(100.0)) * 10.0;
+    assert!(within(up.velocity_mm_s, rise, 3.0), "montée {} mm/s", up.velocity_mm_s);
+    // Descente retenue : au débit de la pompe côté tige, sans cavitation.
+    let expected = calc::rod_speed_cm_s(6.9, calc::annulus_area_cm2(100.0, 40.0)) * 10.0;
+    assert!(within(-v, expected, 5.0), "descente {v} mm/s au lieu de {expected}");
+    assert!(rod_bar > 1.0, "chambre côté tige à {rod_bar} bar");
+    // Valve ouverte par la charge seule : la charge tombe et la chambre
+    // côté tige se vide (cavitation).
+    let (_, v_free, rod_free) = descent(1.0);
+    assert!(-v_free > 1.5 * expected, "chute {v_free} mm/s");
+    assert!(rod_free < -0.5, "chambre côté tige à {rod_free} bar");
+}
+
+#[test]
+fn a_flow_divider_keeps_two_unequal_loads_together() {
+    let positions = |split: f64| {
+        let mut c = crate::examples::hydraulique4();
+        let divider = find(&c, K::FlowDivider);
+        if let Some(Params::FlowDivider { split_pct }) = c.component_mut(divider).map(|x| &mut x.params) {
+            *split_pct = split;
+        }
+        let mut cyls: Vec<_> = c
+            .components
+            .iter()
+            .filter(|x| x.kind() == K::DoubleActingCylinder)
+            .map(|x| (x.pos.x, x.id))
+            .collect();
+        cyls.sort();
+        set_valve(&mut c, ValvePosition::Left);
+        let mut sim = Simulation::new(&c);
+        sim.advance(&c, 3.0).unwrap();
+        let out = [cyls[0].1, cyls[1].1].map(|id| sim.rod(id).unwrap().position_mm);
+        set_valve(&mut c, ValvePosition::Right);
+        sim.advance(&c, 1.0).unwrap();
+        let back = [cyls[0].1, cyls[1].1].map(|id| sim.rod(id).unwrap().position_mm);
+        (out, back)
+    };
+    let ([light, heavy], [light_back, heavy_back]) = positions(50.0);
+    let expected = calc::rod_speed_cm_s(6.9 / 2.0, calc::disc_area_cm2(50.0)) * 10.0 * 3.0;
+    assert!(
+        within(light, expected, 4.0) && within(heavy, expected, 4.0),
+        "{light} et {heavy} mm, attendu {expected}"
+    );
+    // Fuites internes des engrenages : quelques % d'écart sous 60 bar de
+    // différence de charge, comme un diviseur réel.
+    assert!((light - heavy).abs() < 0.04 * expected, "{light} et {heavy} mm");
+    assert!(light_back < light - 20.0 && heavy_back < heavy - 20.0);
+    assert!(
+        (light_back - heavy_back).abs() < 0.06 * expected,
+        "{light_back} et {heavy_back} mm"
+    );
+    // 70 % vers A : les courses suivent le partage.
+    let ([a, b], _) = positions(70.0);
+    assert!(within(a / b, 70.0 / 30.0, 5.0), "{a} / {b}");
+}
+
+#[test]
+fn a_pilot_operated_valve_turns_the_rotary_actuator() {
+    let mut c = crate::examples::hydraulique5();
+    let rotary = find(&c, K::RotaryActuator);
+    let valves: Vec<(ComponentId, bool)> = c
+        .components
+        .iter()
+        .filter(|x| x.kind() == K::Valve43)
+        .map(|x| (x.id, x.params.is_automatic()))
+        .collect();
+    let main = valves.iter().find(|v| v.1).unwrap().0;
+    let pilot = valves.iter().find(|v| !v.1).unwrap().0;
+    let mut sim = Simulation::new(&c);
+    run_auto(&mut sim, &mut c, 0.3);
+    assert_eq!(c.component(main).unwrap().params.active_cell(), Some(1));
+    // Bouton de gauche : pression sur X, le distributeur passe à gauche.
+    set_cell(&mut c, pilot, 0);
+    run_auto(&mut sim, &mut c, 0.2);
+    assert_eq!(c.component(main).unwrap().params.active_cell(), Some(0));
+    let (angle, w) = sim.rotation(rotary).unwrap();
+    // 6,9 L/min dans 100 cm³/tr : 414 °/s ; couple résistant de 20 N·m
+    // sous 12,6 bar.
+    let expected = 6.9e3 / 60.0 / 100.0 * 360.0;
+    assert!(within(w, expected, 3.0), "{w} °/s au lieu de {expected}");
+    assert!(angle > 20.0 && angle < 120.0, "{angle} °");
+    let p_a = sim.pressure_bar(&c, &PortRef::new(rotary, "A")).unwrap();
+    let p_b = sim.pressure_bar(&c, &PortRef::new(rotary, "B")).unwrap();
+    let dp = calc::motor_torque_nm(100.0, 1.0);
+    assert!(within((p_a - p_b) * dp, 20.0, 10.0), "{p_a} − {p_b} bar");
+    run_auto(&mut sim, &mut c, 0.6);
+    assert!(within(sim.rotation(rotary).unwrap().0, 180.0, 0.5));
+    // Relâché : pilotages au réservoir, recentrage, l'angle reste.
+    set_cell(&mut c, pilot, 1);
+    run_auto(&mut sim, &mut c, 0.3);
+    assert_eq!(c.component(main).unwrap().params.active_cell(), Some(1));
+    // Bouton de droite : retour à 0°.
+    set_cell(&mut c, pilot, 2);
+    run_auto(&mut sim, &mut c, 0.8);
+    assert_eq!(c.component(main).unwrap().params.active_cell(), Some(2));
+    assert!(sim.rotation(rotary).unwrap().0 < 1.0);
+}

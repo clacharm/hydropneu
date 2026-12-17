@@ -1426,6 +1426,32 @@ mod tests {
                 .map(|c| c.id);
             app.curves_open = false;
         }
+        // Montage hydraulique d'exemple n (HYDROPNEU_HYD=n:t) : le premier
+        // distributeur manœuvré à la main passe à gauche pendant t secondes.
+        if let Ok(spec) = std::env::var("HYDROPNEU_HYD") {
+            let (n, t) = spec.split_once(':').unwrap_or(("2", spec.as_str()));
+            let example = match n {
+                "3" => examples::Example::Hydraulique3,
+                "4" => examples::Example::Hydraulique4,
+                "5" => examples::Example::Hydraulique5,
+                _ => examples::Example::Hydraulique2,
+            };
+            app.docs[0] = Document::new(example.build());
+            app.run(Action::SimStart, &ctx);
+            let doc = &mut app.docs[0];
+            if let Some(v) = doc
+                .circuit
+                .components
+                .iter_mut()
+                .find(|c| c.params.controls().is_some() && !c.params.is_automatic())
+            {
+                v.params.set_cell(0);
+            }
+            let run = doc.run.as_mut().unwrap();
+            run.advance(&mut doc.circuit, t.parse().unwrap_or(1.0)).unwrap();
+            run.running = false;
+            app.curves_open = false;
+        }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
         if std::env::var("HYDROPNEU_FULL").is_ok() {
             app.curves_full = true;

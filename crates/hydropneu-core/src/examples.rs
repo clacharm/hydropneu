@@ -1,7 +1,7 @@
 //! Circuits d'exemple : les montages du TP1, et les premiers montages
 //! pneumatiques (docs/CADRAGE.md §3.4).
 
-use crate::catalog::{Cam, ComponentKind as K, ControlPreset, Params, Workspace};
+use crate::catalog::{Cam, ComponentKind as K, ControlPreset, Params, ValveCenter, ValvePosition, Workspace};
 use crate::circuit::{Circuit, ComponentId, GridPos, PortRef, Rotation};
 
 fn p(c: ComponentId, port: &str) -> PortRef {
@@ -47,6 +47,214 @@ pub fn montage1() -> Circuit {
     c
 }
 
+/// Groupe moteur-pompe du montage 1 (pompe `pump`) avec son limiteur de
+/// pression à 100 bar ; rend le raccord en T dont la voie 2 attend le
+/// distributeur (P en (18, 2)).
+fn power_unit(c: &mut Circuit, pump: Params) -> ComponentId {
+    let motor = c.add(K::ElectricMotor.default_params(), g(9, 20));
+    let pump = c.add(pump, g(18, 20));
+    let tee = c.add(Params::Tee, g(18, 10));
+    let relief = c.add(K::ReliefValve.default_params(), g(30, 16));
+    let tank_pump = c.add(Params::Tank, g(18, 26));
+    let tank_relief = c.add(Params::Tank, g(30, 26));
+    let links = [
+        (p(motor, "shaft"), p(pump, "shaft"), vec![]),
+        (p(pump, "in"), p(tank_pump, "port"), vec![]),
+        (p(pump, "out"), p(tee, "1"), vec![]),
+        (p(tee, "3"), p(relief, "in"), vec![g(30, 10)]),
+        (p(relief, "out"), p(tank_relief, "port"), vec![]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("groupe moteur-pompe");
+    }
+    tee
+}
+
+/// Distributeur 4/3 à leviers en (20, 0), P depuis `tee`, T au réservoir.
+fn valve43(c: &mut Circuit, tee: ComponentId, center: ValveCenter) -> ComponentId {
+    let valve = c.add(
+        Params::Valve43 {
+            center,
+            position: ValvePosition::Center,
+            controls: ControlPreset::Levers.controls(true),
+        },
+        g(20, 0),
+    );
+    let tank = c.add(Params::Tank, g(26, 4));
+    c.connect(p(tee, "2"), p(valve, "P"), vec![]).expect("alimentation");
+    c.connect(p(valve, "T"), p(tank, "port"), vec![]).expect("retour");
+    valve
+}
+
+/// Hydraulique 2 : vérin vertical, tige en haut, portant 2 000 kg. À la
+/// descente (case de droite), la charge entraîne la tige : sans retenue,
+/// elle tomberait plus vite que la pompe ne remplit la chambre côté tige.
+/// La valve d'équilibrage, sur la chambre côté fond, ne laisse sortir
+/// l'huile que si p(fond) + 4 × p(tige) atteint 35 bar : la charge seule
+/// (25 bar) ne l'ouvre pas, la pression de la pompe côté tige la fait
+/// descendre au débit de la pompe. À la montée, l'huile passe par le clapet.
+pub fn hydraulique2() -> Circuit {
+    let mut c = Circuit::new("Hydraulique 2");
+    let cylinder = c.add(
+        Params::DoubleActingCylinder {
+            piston_diameter_mm: 100.0,
+            rod_diameter_mm: 40.0,
+            stroke_mm: 500.0,
+            load_mass_kg: 2000.0,
+            driving_load: false,
+            cushioned: false,
+        },
+        g(0, -22),
+    );
+    let tee = power_unit(&mut c, K::FixedPump.default_params());
+    let valve = valve43(&mut c, tee, ValveCenter::Tandem);
+    let balance = c.add(
+        Params::CounterbalanceValve {
+            set_pressure_bar: 35.0,
+            pilot_ratio: 4.0,
+        },
+        g(12, -9),
+    );
+    let tee_rod = c.add(Params::Tee, g(22, -20));
+    let links = [
+        (p(cylinder, "cap"), p(balance, "in"), vec![g(12, -15)]),
+        (p(balance, "out"), p(valve, "A"), vec![]),
+        (p(valve, "B"), p(tee_rod, "1"), vec![]),
+        (p(tee_rod, "2"), p(cylinder, "rod"), vec![g(22, -29)]),
+        (p(tee_rod, "3"), p(balance, "X"), vec![g(6, -20), g(6, -9)]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("hydraulique 2");
+    }
+    c
+}
+
+/// Hydraulique 3 : le montage 1 avec une pompe à cylindrée variable
+/// compensée à 80 bar (le limiteur, à 100 bar, ne sert plus que de
+/// sécurité) et un manomètre isolé par un robinet d'arrêt.
+pub fn hydraulique3() -> Circuit {
+    let mut c = Circuit::new("Hydraulique 3");
+    let cylinder = c.add(K::DoubleActingCylinder.default_params(), g(0, -22));
+    let pump = Params::VariablePump {
+        displacement_cm3: 5.0,
+        setting_pct: 100.0,
+        compensated: true,
+        compensator_bar: 80.0,
+        volumetric_efficiency_pct: 92.0,
+        mechanical_efficiency_pct: 97.0,
+    };
+    let tee = power_unit(&mut c, pump);
+    let tee_gauge = c.add(Params::Tee, g(18, 6));
+    let valve = c.add(K::Valve43.default_params(), g(20, 0));
+    let tank = c.add(Params::Tank, g(26, 4));
+    let shutoff = c.add(
+        Params::ShutoffValve {
+            section_mm2: 20.0,
+            opening_pct: 100.0,
+        },
+        g(4, 3),
+    );
+    let gauge = c.add(Params::PressureGauge, g(4, -2));
+    let links = [
+        (p(tee, "2"), p(tee_gauge, "1"), vec![]),
+        (p(tee_gauge, "2"), p(valve, "P"), vec![]),
+        (p(tee_gauge, "3"), p(shutoff, "out"), vec![g(4, 6)]),
+        (p(shutoff, "in"), p(gauge, "port"), vec![]),
+        (p(valve, "T"), p(tank, "port"), vec![]),
+        (p(valve, "A"), p(cylinder, "cap"), vec![g(18, -15)]),
+        (p(valve, "B"), p(cylinder, "rod"), vec![g(22, -29)]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("hydraulique 3");
+    }
+    c
+}
+
+/// Hydraulique 4 : deux vérins Ø 50 inégalement chargés (300 et 1 500 kg)
+/// alimentés par un diviseur de débit : chacun reçoit la moitié du débit et
+/// ils sortent ensemble ; en rentrée, le diviseur réunit les deux retours.
+pub fn hydraulique4() -> Circuit {
+    let mut c = Circuit::new("Hydraulique 4");
+    let cylinder = |load_mass_kg| Params::DoubleActingCylinder {
+        piston_diameter_mm: 50.0,
+        rod_diameter_mm: 20.0,
+        stroke_mm: 200.0,
+        load_mass_kg,
+        driving_load: false,
+        cushioned: false,
+    };
+    let left = c.add(cylinder(300.0), g(0, -22));
+    let right = c.add(cylinder(1500.0), g(16, -22));
+    if let Some(x) = c.component_mut(right) {
+        x.mirrored = true;
+    }
+    let tee = power_unit(&mut c, K::FixedPump.default_params());
+    let valve = valve43(&mut c, tee, ValveCenter::Tandem);
+    let divider = c.add(Params::FlowDivider { split_pct: 50.0 }, g(8, -8));
+    let tee_rod = c.add(Params::Tee, g(8, -29));
+    let links = [
+        (p(valve, "A"), p(divider, "P"), vec![]),
+        (p(divider, "A"), p(left, "cap"), vec![]),
+        (p(divider, "B"), p(right, "cap"), vec![]),
+        (p(left, "rod"), p(tee_rod, "1"), vec![]),
+        (p(tee_rod, "2"), p(right, "rod"), vec![]),
+        (
+            p(tee_rod, "3"),
+            p(valve, "B"),
+            vec![g(8, -48), g(26, -48), g(26, -6), g(22, -6)],
+        ),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("hydraulique 4");
+    }
+    c
+}
+
+/// Hydraulique 5 : un vérin rotatif (180°) commandé par un 4/3 à pilotage
+/// hydraulique (X, Y), centré par ressorts. Un petit 4/3 à boutons, centre
+/// flottant, envoie la pression du groupe sur X ou sur Y ; relâché, il met
+/// les pilotages au réservoir et le distributeur principal se recentre : le
+/// vérin rotatif s'arrête et reste en place (centre fermé).
+pub fn hydraulique5() -> Circuit {
+    let mut c = Circuit::new("Hydraulique 5");
+    let rotary = c.add(K::RotaryActuator.default_params(), g(20, -14));
+    let tee = power_unit(&mut c, K::FixedPump.default_params());
+    let tee_pilot = c.add(Params::Tee, g(18, 6));
+    let main = c.add(
+        Params::Valve43 {
+            center: ValveCenter::Closed,
+            position: ValvePosition::Center,
+            controls: ControlPreset::PilotSpring.controls(true),
+        },
+        g(20, 0),
+    );
+    let tank = c.add(Params::Tank, g(26, 4));
+    let pilot = c.add(
+        Params::Valve43 {
+            center: ValveCenter::Float,
+            position: ValvePosition::Center,
+            controls: ControlPreset::PushButtonSpring.controls(true),
+        },
+        g(-4, 12),
+    );
+    let tank_pilot = c.add(Params::Tank, g(-2, 18));
+    let links = [
+        (p(tee, "2"), p(tee_pilot, "1"), vec![]),
+        (p(tee_pilot, "2"), p(main, "P"), vec![]),
+        (p(main, "T"), p(tank, "port"), vec![]),
+        (p(main, "A"), p(rotary, "A"), vec![]),
+        (p(main, "B"), p(rotary, "B"), vec![]),
+        (p(tee_pilot, "3"), p(pilot, "P"), vec![g(12, 6), g(12, 16), g(-6, 16)]),
+        (p(pilot, "T"), p(tank_pilot, "port"), vec![]),
+        (p(pilot, "A"), p(main, "X"), vec![g(-6, 0)]),
+        (p(pilot, "B"), p(main, "Y"), vec![g(-2, 8), g(36, 8), g(36, 0)]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("hydraulique 5");
+    }
+    c
+}
+
 /// Pneumatique 1 : vérin double effet commandé par un distributeur 5/2 à
 /// bouton-poussoir et rappel par ressort, vitesse réglée à l'échappement par
 /// deux réducteurs de débit unidirectionnels.
@@ -82,6 +290,10 @@ pub fn pneumatique1() -> Circuit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Example {
     Montage1,
+    Hydraulique2,
+    Hydraulique3,
+    Hydraulique4,
+    Hydraulique5,
     Pneumatique1,
     Pneumatique2,
     Pneumatique3,
@@ -91,8 +303,12 @@ pub enum Example {
 }
 
 impl Example {
-    pub const ALL: [Example; 7] = [
+    pub const ALL: [Example; 11] = [
         Example::Montage1,
+        Example::Hydraulique2,
+        Example::Hydraulique3,
+        Example::Hydraulique4,
+        Example::Hydraulique5,
         Example::Pneumatique1,
         Example::Pneumatique2,
         Example::Pneumatique3,
@@ -104,6 +320,10 @@ impl Example {
     pub fn label(self) -> &'static str {
         match self {
             Example::Montage1 => "Hydraulique — montage 1 du TP (vérin double effet, 4/3)",
+            Example::Hydraulique2 => "Hydraulique 2 — charge motrice retenue par une valve d'équilibrage",
+            Example::Hydraulique3 => "Hydraulique 3 — pompe à cylindrée variable compensée, robinet de manomètre",
+            Example::Hydraulique4 => "Hydraulique 4 — deux vérins synchronisés par un diviseur de débit",
+            Example::Hydraulique5 => "Hydraulique 5 — vérin rotatif, distributeur 4/3 à pilotage hydraulique",
             Example::Pneumatique1 => "Pneumatique 1 — commande directe, vitesse réglée à l'échappement",
             Example::Pneumatique2 => "Pneumatique 2 — commande bimanuelle (cellule ET)",
             Example::Pneumatique3 => "Pneumatique 3 — aller-retour semi-automatique A+ A−",
@@ -116,6 +336,10 @@ impl Example {
     pub fn build(self) -> Circuit {
         match self {
             Example::Montage1 => montage1(),
+            Example::Hydraulique2 => hydraulique2(),
+            Example::Hydraulique3 => hydraulique3(),
+            Example::Hydraulique4 => hydraulique4(),
+            Example::Hydraulique5 => hydraulique5(),
             Example::Pneumatique1 => pneumatique1(),
             Example::Pneumatique2 => pneumatique2(),
             Example::Pneumatique3 => pneumatique3(),

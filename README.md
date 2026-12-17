@@ -38,6 +38,14 @@ Simulation → Paramètres du calcul et sont enregistrées avec le montage.
 Valeurs du TP1 retrouvées à ±2 %
 (`cargo test -j 4 -p hydropneu-core sim`).
 
+Matériel complémentaire : pompe à cylindrée variable (réglage en %,
+compensateur de pression facultatif), valve d'équilibrage (charge motrice
+retenue, ouverture aidée par un pilotage X), diviseur de débit à
+engrenages, vérin rotatif (angle, couple), robinet d'arrêt à ouverture
+réglable, distributeur 4/3 à pilotage hydraulique (orifices X et Y),
+tachymètre et wattmètre. Exemples hydrauliques 2 à 5 dans Fichier → Ouvrir
+un exemple.
+
 Courbes (onglet Mesures) : un relevé par milliseconde, zoom, curseurs A et B,
 moyenne, pente, temps de réponse à 5 %, temps de montée, plein écran, export
 CSV ; compte rendu PDF (schéma, réglages, valeurs, courbes) depuis le menu
@@ -50,7 +58,9 @@ recherche « Espace de travail ») : le ruban propose alors source d'air, FRL
 (filtre, régulateur à décharge, lubrificateur), distributeurs 3/2 et 5/2
 (bouton-poussoir, levier, pédale, galet, pilotage, ressort), réducteur de
 débit unidirectionnel, vérins simple et double effet, cellules OU et ET,
-silencieux. Un échappement laissé libre débouche à l'air libre (petit
+silencieux ; dans les menus des groupes : distributeur 5/3 (trois
+centres), étrangleur, réservoir d'air, soupape d'échappement rapide,
+générateur de vide et ventouse. Un échappement laissé libre débouche à l'air libre (petit
 triangle). L'air et l'huile ne se raccordent pas.
 
 Calcul : l'air est un gaz parfait à 20 °C, chaque orifice suit la norme
@@ -62,7 +72,8 @@ sous la pression du réseau, celles d'un réducteur son débit étranglé.
 
 Exemples (Fichier → Ouvrir un exemple) : commande directe avec vitesse
 réglée à l'échappement, commande bimanuelle (cellule ET), aller-retour
-semi-automatique A+ A− avec capteurs a0 et a1. Valeurs vérifiées contre le
+semi-automatique A+ A− avec capteurs a0 et a1, cycle continu temporisé,
+séquences A+ B+ A− B− et A+ B+ B− A− (galets escamotables). Valeurs vérifiées contre le
 calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
 
 Convertir un montage Hydro+Pneu en image, sans l'interface :

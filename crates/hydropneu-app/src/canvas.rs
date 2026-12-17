@@ -491,6 +491,13 @@ fn paint_instrument_values(
                 );
                 (text, if holds { pal.accent } else { pal.error })
             }
+            ComponentKind::RotaryActuator => {
+                let text = run
+                    .engine
+                    .rotation(c.id)
+                    .map_or("—".to_owned(), |(a, w)| format!("{} ° · {} °/s", fr(a, 0), fr(w, 0)));
+                (text, pal.accent)
+            }
             ComponentKind::Tachometer => {
                 let text = match c.params {
                     Params::Tachometer { shaft: Some(shaft) } => run
@@ -861,11 +868,19 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     for c in &doc.circuit.components {
         let state = (doc.selection == Some(c.id), doc.hovered == Some(c.id));
         let dynamic = Dynamic {
-            extension: doc
-                .run
-                .as_ref()
-                .and_then(|r| r.engine.rod(c.id))
-                .map_or(0.0, |rod| rod.extension as f32),
+            extension: doc.run.as_ref().map_or(0.0, |r| {
+                r.engine
+                    .rod(c.id)
+                    .map(|rod| rod.extension)
+                    .or_else(|| {
+                        let (angle, _) = r.engine.rotation(c.id)?;
+                        match c.params {
+                            Params::RotaryActuator { angle_deg, .. } => Some(angle / angle_deg.max(1.0)),
+                            _ => None,
+                        }
+                    })
+                    .unwrap_or(0.0) as f32
+            }),
             valve_shift: doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0),
         };
         paint_component(

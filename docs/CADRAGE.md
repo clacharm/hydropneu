@@ -754,12 +754,28 @@ Réglé le 16/12/2026 :
    A+ B+ A− B− et A+ B+ B− A− dans l'ordre (et bloquée sans galets
    escamotables), cycle continu avec un arrêt de 0,79 s en fin de course
    (V Δp / (r T C ρ0 p₁)). Exemples 4, 5 et 6 au menu.
-   (c) **Hydraulique complémentaire** — pompe à cylindrée variable
-   (cylindrée réglable, compensation de pression facultative) ; valve
-   d'équilibrage (charge motrice retenue, ouverture assistée par le
-   pilotage) ; diviseur de débit ; vérin rotatif (angle, couple) ; robinet
-   d'arrêt à ouverture réglable ; distributeur 4/3 à pilotage hydraulique
-   (orifices X et Y).
+   (c) **fait (17/12/2026)** **Hydraulique complémentaire** — pompe à
+   cylindrée variable (cylindrée réglable, compensation de pression
+   facultative) ; valve d'équilibrage (charge motrice retenue, ouverture
+   assistée par le pilotage) ; diviseur de débit ; vérin rotatif (angle,
+   couple) ; robinet d'arrêt à ouverture réglable ; distributeur 4/3 à
+   pilotage hydraulique (orifices X et Y).
+   Réalisé : le compensateur annule la cylindrée sur la bande de
+   dépassement sous son tarage ; la valve d'équilibrage s'ouvre quand
+   p(vérin) + rapport × p(X) atteint le tarage, clapet libre vers le
+   vérin ; le diviseur est à engrenages (deux éléments sur un arbre,
+   inconnue de vitesse, fuites de 2 % à 1500 tr/min sous 100 bar : écart
+   de quelques % sous des charges très inégales, comme un vrai) ; le vérin
+   rotatif a pour états l'angle et la vitesse, butées aux deux bouts, et
+   sa palette suit l'angle sur le schéma (courbe « Angle ») ; un 4/3
+   piloté bascule à 5 bar et retombe à 4 bar. Exemples hydrauliques 2
+   (équilibrage), 3 (pompe variable compensée, robinet de manomètre), 4
+   (diviseur), 5 (vérin rotatif, 4/3 piloté par un petit 4/3 à centre
+   flottant). Validé : 80 bar tenus sans débit au limiteur, débit moitié à
+   50 % ; descente au débit de la pompe côté tige sans cavitation (chute
+   à 93 mm/s et chambre à -0,9 bar si la valve est ouverte par la charge
+   seule) ; vérins à 4 % l'un de l'autre sous 15 et 76 bar, partage 70/30
+   suivi ; 414 °/s et 12,6 bar pour 20 N·m, recentrage au relâché.
    (d) **Électro-hydraulique et électropneumatique** — domaine électrique
    sur le même schéma : alimentation 24 V (+ et 0 V), boutons et
    interrupteurs (contact NO ou NF), relais (bobine K et contacts qui la

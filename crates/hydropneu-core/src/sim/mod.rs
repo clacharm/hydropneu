@@ -43,8 +43,14 @@ const VACUUM_NOZZLE_C: f64 = 0.3e-3 / 1.0e5;
 const VACUUM_SUCTION_C: f64 = 0.15e-3 / 1.0e5;
 const VACUUM_DEPTH: f64 = 0.88e5;
 const VACUUM_FULL_SUPPLY: f64 = 4.0e5;
-/// Retombée d'un pilotage sous sa pression de basculement (Pa).
+/// Retombée d'un pilotage pneumatique sous sa pression de basculement (Pa).
 const PILOT_HYSTERESIS: f64 = 0.5e5;
+/// Distributeur hydraulique piloté (orifices X, Y) : basculement et
+/// retombée (Pa).
+const HYD_PILOT: f64 = 5.0e5;
+const HYD_PILOT_HYSTERESIS: f64 = 1.0e5;
+/// Diviseur de débit : cylindrée totale de ses deux éléments (m³/tr).
+const DIVIDER_DISPLACEMENT: f64 = 10.0e-6;
 /// Course de la tige sur laquelle elle appuie sur un galet (m).
 const CAM_TRAVEL: f64 = 2.0e-3;
 /// Galet escamotable : posé un peu avant la fin de course (m), il n'est
@@ -212,6 +218,23 @@ fn cylinder_geometry(params: &Params) -> Option<(f64, f64, f64)> {
         }
         _ => None,
     }
+}
+
+/// Vérin rotatif : cylindrée par radian (m³/rad) et angle (rad).
+fn rotary_geometry(params: &Params) -> Option<(f64, f64)> {
+    match *params {
+        Params::RotaryActuator {
+            displacement_cm3,
+            angle_deg,
+            ..
+        } => Some((cm3_to_m3(displacement_cm3) / TAU, angle_deg.to_radians())),
+        _ => None,
+    }
+}
+
+/// Composant à une seule inconnue mécanique, une vitesse de rotation.
+fn spins(kind: ComponentKind) -> bool {
+    matches!(kind, ComponentKind::HydraulicMotor | ComponentKind::FlowDivider)
 }
 
 fn load_mass(params: &Params) -> f64 {
@@ -387,9 +410,10 @@ impl Simulation {
                 continue;
             };
             let is_motor = |k: ComponentKind| matches!(k, ComponentKind::ElectricMotor | ComponentKind::ThermalEngine);
-            if ca.kind() == ComponentKind::FixedPump && is_motor(cb.kind()) {
+            let is_pump = |k: ComponentKind| matches!(k, ComponentKind::FixedPump | ComponentKind::VariablePump);
+            if is_pump(ca.kind()) && is_motor(cb.kind()) {
                 drivers.insert(ca.id, cb.id);
-            } else if cb.kind() == ComponentKind::FixedPump && is_motor(ca.kind()) {
+            } else if is_pump(cb.kind()) && is_motor(ca.kind()) {
                 drivers.insert(cb.id, ca.id);
             }
         }
@@ -423,7 +447,12 @@ impl Simulation {
                     scale.extend([SCALE_X, SCALE_V]);
                     Some(i)
                 }
-                ComponentKind::HydraulicMotor => {
+                ComponentKind::RotaryActuator => {
+                    let i = scale.len();
+                    scale.extend([SCALE_W, SCALE_W]);
+                    Some(i)
+                }
+                ComponentKind::HydraulicMotor | ComponentKind::FlowDivider => {
                     let i = scale.len();
                     scale.push(SCALE_W);
                     Some(i)
@@ -539,11 +568,17 @@ impl Simulation {
             .iter()
             .filter_map(|e| {
                 let m = e.mech?;
-                Some((e.id, self.u[m], self.u[m + 1], cylinder_geometry(&e.params)?.2))
+                let stroke = cylinder_geometry(&e.params)?.2;
+                Some((e.id, self.u[m], self.u[m + 1], stroke))
             })
             .collect();
-        let pilot = self.laws.air.pilot;
+        let air_pilot = self.laws.air.pilot;
         for el in &mut self.elements {
+            let (pilot, hysteresis) = if el.air {
+                (air_pilot, PILOT_HYSTERESIS)
+            } else {
+                (HYD_PILOT, HYD_PILOT_HYSTERESIS)
+            };
             if !el.params.is_automatic() {
                 continue;
             }
@@ -560,7 +595,7 @@ impl Simulation {
                         .get(port_index(kind, port))
                         .filter(|n| **n != usize::MAX)
                         .map_or(0.0, |n| p[*n]);
-                    pv > if was { pilot - PILOT_HYSTERESIS } else { pilot }
+                    pv > if was { pilot - hysteresis } else { pilot }
                 }
                 Command::Roller => cam.is_some_and(|cam| {
                     rods.iter().any(|&(id, x, v, stroke)| {
@@ -626,6 +661,15 @@ impl Simulation {
                     vol[n] += volume_l.max(0.001) * 1.0e-3;
                 }
             }
+            if let (Some((d, angle)), Some(m)) = (rotary_geometry(&el.params), el.mech) {
+                let th = u[m].clamp(0.0, angle);
+                for (k, swept) in [(0, d * th), (1, d * (angle - th))] {
+                    if let Some(&n) = el.nodes.get(k).filter(|n| **n != usize::MAX) {
+                        vol[n] += self.laws.dead_volume + swept;
+                    }
+                }
+                continue;
+            }
             let (Some((a_cap, a_rod, stroke)), Some(m)) = (cylinder_geometry(&el.params), el.mech) else {
                 continue;
             };
@@ -686,6 +730,85 @@ impl Simulation {
                 let q = cm3_to_m3(displacement_cm3) * el.speed / TAU * volumetric_efficiency_pct / 100.0;
                 through("in", "out", q, flows);
                 0.0
+            }
+            Params::VariablePump {
+                displacement_cm3,
+                setting_pct,
+                compensated,
+                compensator_bar,
+                volumetric_efficiency_pct,
+                ..
+            } => {
+                // Le compensateur ramène la cylindrée à zéro sur la bande de
+                // dépassement, juste sous son tarage.
+                let stroke = if compensated {
+                    laws::opening(compensator_bar * 1.0e5 - pr("out"), 0.0, laws.pressure_override)
+                } else {
+                    1.0
+                };
+                let q = cm3_to_m3(displacement_cm3) * setting_pct.clamp(0.0, 100.0) / 100.0 * stroke * el.speed / TAU
+                    * volumetric_efficiency_pct
+                    / 100.0;
+                through("in", "out", q, flows);
+                0.0
+            }
+            Params::CounterbalanceValve {
+                set_pressure_bar,
+                pilot_ratio,
+            } => {
+                let dp = pr("in") - pr("out");
+                // Retenue : s'ouvre sous la charge (entrée) aidée du pilotage.
+                let open = laws::opening(
+                    pr("in") + pilot_ratio * pr("X"),
+                    set_pressure_bar * 1.0e5,
+                    laws.pressure_override,
+                );
+                let check = laws.check_area * laws::opening(-dp, 0.3e5, laws.check_band);
+                let q = laws.orifice(laws.pressure_valve_area * open, dp) + laws.orifice(check, dp);
+                through("in", "out", q, flows);
+                0.0
+            }
+            Params::ShutoffValve {
+                section_mm2,
+                opening_pct,
+            } => {
+                let area = mm2_to_m2(section_mm2) * opening_pct.clamp(0.0, 100.0) / 100.0;
+                through("in", "out", laws.orifice(area, pr("in") - pr("out")), flows);
+                0.0
+            }
+            Params::FlowDivider { split_pct } => {
+                // Deux éléments d'engrenages sur un même arbre : chacun débite
+                // sa cylindrée par tour ; l'arbre tourne sous la différence
+                // de leurs couples.
+                let Some(m) = el.mech else { return 0.0 };
+                let w = u[m];
+                let share = split_pct.clamp(1.0, 99.0) / 100.0;
+                let mut torque = -laws.motor_damping * w;
+                for (port, d) in [("A", share), ("B", 1.0 - share)] {
+                    let d = DIVIDER_DISPLACEMENT * d / TAU;
+                    let dp = pr("P") - pr(port);
+                    // Fuites internes : 2 % du débit à 1500 tr/min sous 100 bar.
+                    let leak = 0.02 * d * rpm_to_rad_s(1500.0) / 100.0e5;
+                    through("P", port, d * w + leak * dp, flows);
+                    torque += d * dp;
+                }
+                torque / laws.motor_inertia
+            }
+            Params::RotaryActuator {
+                load_torque_nm,
+                inertia_kgm2,
+                ..
+            } => {
+                let (Some(m), Some((d, angle))) = (el.mech, rotary_geometry(&el.params)) else {
+                    return 0.0;
+                };
+                let (th, w) = (u[m], u[m + 1]);
+                let inertia = inertia_kgm2.max(1.0e-4);
+                flows[0] = d * w;
+                flows[1] = -d * w;
+                let torque = d * (pr("A") - pr("B")) - load_torque_nm * (w / 0.05).tanh() - laws.motor_damping * w
+                    + laws::stop_force(th, w, angle, inertia);
+                torque / inertia
             }
             Params::Valve22 { .. } | Params::Valve32 { .. } | Params::Valve42 { .. } | Params::Valve43 { .. } => {
                 for (a, b) in valve_passages(&el.params) {
@@ -942,7 +1065,7 @@ impl Simulation {
                 }
             }
             if let Some(m) = el.mech {
-                if el.params.kind() == ComponentKind::HydraulicMotor {
+                if spins(el.params.kind()) {
                     r[m] = u[m] - u0[m] - h * accel;
                 } else {
                     r[m] = u[m] - u0[m] - h * u[m + 1];
@@ -1096,6 +1219,19 @@ impl Simulation {
         })
     }
 
+    /// Vérin rotatif : angle (°) et vitesse angulaire (°/s).
+    pub fn rotation(&self, id: ComponentId) -> Option<(f64, f64)> {
+        let el = self.elements.iter().find(|e| e.id == id)?;
+        let (_, angle) = rotary_geometry(&el.params)?;
+        let m = el.mech?;
+        let (raw, w) = (self.u[m], self.u[m + 1]);
+        let into_stop = (raw <= 0.0 && w < 0.0) || (raw >= angle && w > 0.0);
+        Some((
+            raw.clamp(0.0, angle).to_degrees(),
+            if into_stop { 0.0 } else { w.to_degrees() },
+        ))
+    }
+
     /// Vitesse d'un moteur hydraulique (tr/min).
     pub fn motor_speed_rpm(&self, id: ComponentId) -> Option<f64> {
         let el = self
@@ -1112,7 +1248,7 @@ impl Simulation {
         let el = self.elements.iter().find(|e| e.id == id)?;
         match el.params {
             Params::HydraulicMotor { .. } => self.motor_speed_rpm(id),
-            Params::FixedPump { .. } => Some(el.speed * 60.0 / TAU),
+            Params::FixedPump { .. } | Params::VariablePump { .. } => Some(el.speed * 60.0 / TAU),
             Params::ElectricMotor { rated_speed_rpm, .. } | Params::ThermalEngine { rated_speed_rpm, .. } => {
                 Some(rated_speed_rpm)
             }

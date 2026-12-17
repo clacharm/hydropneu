@@ -535,8 +535,9 @@ mod tests {
 
     #[test]
     fn search_needs_every_word() {
-        let found = search("insérer pompe");
-        assert_eq!(found.len(), 1);
+        // Pompe à cylindrée fixe et pompe à cylindrée variable.
+        assert_eq!(search("insérer pompe").len(), 2);
+        assert_eq!(search("insérer pompe variable").len(), 1);
         assert!(search("pompe zzz").is_empty());
         assert!(search("   ").is_empty());
     }
