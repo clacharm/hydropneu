@@ -38,6 +38,33 @@ Simulation → Paramètres du calcul et sont enregistrées avec le montage.
 Valeurs du TP1 retrouvées à ±2 %
 (`cargo test -j 4 -p hydropneu-core sim`).
 
+Courbes (onglet Mesures) : un relevé par milliseconde, zoom, curseurs A et B,
+moyenne, pente, temps de réponse à 5 %, temps de montée, plein écran, export
+CSV ; compte rendu PDF (schéma, réglages, valeurs, courbes) depuis le menu
+Fichier.
+
+### Pneumatique
+
+Choisir l'espace de travail **Pneumatique** (carte en haut à gauche, ou
+recherche « Espace de travail ») : le ruban propose alors source d'air, FRL
+(filtre, régulateur à décharge, lubrificateur), distributeurs 3/2 et 5/2
+(bouton-poussoir, levier, pédale, galet, pilotage, ressort), réducteur de
+débit unidirectionnel, vérins simple et double effet, cellules OU et ET,
+silencieux. Un échappement laissé libre débouche à l'air libre (petit
+triangle). L'air et l'huile ne se raccordent pas.
+
+Calcul : l'air est un gaz parfait à 20 °C, chaque orifice suit la norme
+ISO 6358 (débit sonique puis subsonique), les débits sont affichés en L/min
+normaux. Un distributeur piloté bascule au-dessus de 2 bar ; un galet est
+actionné par la tige du vérin choisi dans ses propriétés, tige rentrée (a0)
+ou sortie (a1). Les propriétés d'un vérin donnent ses efforts théoriques
+sous la pression du réseau, celles d'un réducteur son débit étranglé.
+
+Exemples (Fichier → Ouvrir un exemple) : commande directe avec vitesse
+réglée à l'échappement, commande bimanuelle (cellule ET), aller-retour
+semi-automatique A+ A− avec capteurs a0 et a1. Valeurs vérifiées contre le
+calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
+
 Convertir un montage Hydro+Pneu en image, sans l'interface :
 
 ```sh

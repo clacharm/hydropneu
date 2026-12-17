@@ -654,6 +654,13 @@ fn component_settings(circuit: &Circuit, c: &hydropneu_core::Component) -> Strin
     if let Some(p) = params.control_preset() {
         let three = params.cell_count() == Some(3);
         lines.push(format!("Commande : {}", p.label(three)));
+    } else if let Some(k) = params.controls() {
+        let side = |s: &hydropneu_core::Side| match (s.command, s.spring) {
+            (hydropneu_core::Command::None, true) => "ressort".to_owned(),
+            (c, true) => format!("{} et ressort", c.label()),
+            (c, false) => c.label().to_owned(),
+        };
+        lines.push(format!("Commande : {} / {}", side(&k.left), side(&k.right)));
     }
     for f in params.fields_mut() {
         lines.push(format!("{} : {} {}", f.label, num(*f.value), f.unit));

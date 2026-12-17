@@ -172,8 +172,100 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             }
             lines
         }
+        Params::PneuDoubleActingCylinder {
+            piston_diameter_mm,
+            rod_diameter_mm,
+            load_mass_kg,
+            ..
+        } => {
+            let s = calc::disc_area_cm2(piston_diameter_mm);
+            let a = calc::annulus_area_cm2(piston_diameter_mm, rod_diameter_mm);
+            let mut lines = vec![format!(
+                "Sections : piston {} cm², annulaire {} cm²",
+                fr(s, 1),
+                fr(a, 1)
+            )];
+            if let Some(p) = network_pressure_bar(circuit) {
+                lines.push(format!(
+                    "Efforts théoriques sous {} bar : sortie {} N, rentrée {} N",
+                    fr(p, 1),
+                    fr(calc::thrust_n(p, s), 0),
+                    fr(calc::thrust_n(p, a), 0)
+                ));
+            }
+            if load_mass_kg > 0.0 {
+                lines.push(format!(
+                    "Pression pour soulever la masse : {} bar",
+                    fr(calc::pressure_to_lift_bar(load_mass_kg, s), 2)
+                ));
+            }
+            lines
+        }
+        Params::PneuSingleActingCylinder {
+            piston_diameter_mm,
+            spring_force_n,
+            ..
+        } => {
+            let s = calc::disc_area_cm2(piston_diameter_mm);
+            let mut lines = vec![format!("Section du piston : {} cm²", fr(s, 1))];
+            if let Some(p) = network_pressure_bar(circuit) {
+                lines.push(format!(
+                    "Effort théorique sous {} bar, ressort déduit : {} N",
+                    fr(p, 1),
+                    fr(calc::thrust_n(p, s) - spring_force_n, 0)
+                ));
+            }
+            lines
+        }
+        Params::PneuFlowRestrictor { section_mm2 } => {
+            let mut lines = vec![format!("Conductance sonique : {} L/(s·bar)", fr(section_mm2 / 5.0, 2))];
+            if let Some(p) = network_pressure_bar(circuit) {
+                lines.push(format!(
+                    "Débit étranglé sous {} bar : {} L/min normaux",
+                    fr(p, 1),
+                    fr(calc::sonic_flow_nlpm(section_mm2, p), 1)
+                ));
+            }
+            lines
+        }
+        Params::PneuValve32 { .. } | Params::PneuValve52 { .. } => c
+            .params
+            .cam()
+            .map(|cam| {
+                let tag = circuit.component(cam.cylinder).map_or("?", |x| x.tag.as_str());
+                let end = if cam.extended {
+                    "tige sortie (a1)"
+                } else {
+                    "tige rentrée (a0)"
+                };
+                vec![format!("Galet actionné par {tag}, {end}")]
+            })
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Pression du réseau d'air : le plus bas réglage des FRL, sinon la plus
+/// haute pression des sources.
+fn network_pressure_bar(circuit: &Circuit) -> Option<f64> {
+    let frl = circuit
+        .components
+        .iter()
+        .filter_map(|c| match c.params {
+            Params::AirServiceUnit { set_pressure_bar } => Some(set_pressure_bar),
+            _ => None,
+        })
+        .reduce(f64::min);
+    frl.or_else(|| {
+        circuit
+            .components
+            .iter()
+            .filter_map(|c| match c.params {
+                Params::AirSource { pressure_bar } => Some(pressure_bar),
+                _ => None,
+            })
+            .reduce(f64::max)
+    })
 }
 
 pub fn show_properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> {
@@ -606,5 +698,32 @@ mod tests {
             .unwrap()
             .id;
         assert_eq!(derived(&c, pump), ["Débit réel : 6,90 L/min à 1500 tr/min"]);
+    }
+
+    #[test]
+    fn pneumatic_values_use_the_service_unit_pressure() {
+        let c = hydropneu_core::examples::pneumatique1();
+        let id = |k| c.components.iter().find(|x| x.kind() == k).unwrap().id;
+        let cylinder = derived(&c, id(ComponentKind::PneuDoubleActingCylinder));
+        assert_eq!(
+            cylinder[1],
+            "Efforts théoriques sous 6,0 bar : sortie 483 N, rentrée 415 N"
+        );
+        let restrictor = derived(&c, id(ComponentKind::PneuFlowRestrictor));
+        assert_eq!(restrictor[1], "Débit étranglé sous 6,0 bar : 84,2 L/min normaux");
+        let c = hydropneu_core::examples::pneumatique3();
+        let rollers: Vec<_> = c
+            .components
+            .iter()
+            .filter(|x| x.params.cam().is_some())
+            .map(|x| derived(&c, x.id).join(""))
+            .collect();
+        assert_eq!(
+            rollers,
+            [
+                "Galet actionné par VDE1, tige rentrée (a0)",
+                "Galet actionné par VDE1, tige sortie (a1)"
+            ]
+        );
     }
 }

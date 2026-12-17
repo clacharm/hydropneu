@@ -665,7 +665,7 @@ pub enum Command {
     Roller,
     /// Électroaimant, commandé par un signal électrique (ELEN, GRAFCET).
     Solenoid,
-    /// Pilotage hydraulique.
+    /// Pilotage par la pression (hydraulique ou pneumatique).
     Pilot,
 }
 
@@ -688,7 +688,7 @@ impl Command {
             Command::Pedal => "pédale",
             Command::Roller => "galet",
             Command::Solenoid => "électroaimant",
-            Command::Pilot => "pilotage hydraulique",
+            Command::Pilot => "pilotage",
         }
     }
 }

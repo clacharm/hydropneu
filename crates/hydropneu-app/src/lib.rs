@@ -1212,6 +1212,34 @@ mod tests {
     }
 
     #[test]
+    fn pdf_report_of_a_pneumatic_cycle() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.docs[0] = Document::new(examples::pneumatique3());
+        app.run(Action::SimStart, &ctx);
+        let doc = &mut app.docs[0];
+        let start = doc
+            .circuit
+            .components
+            .iter()
+            .find(|c| c.kind() == ComponentKind::PneuValve32 && c.params.cam().is_none())
+            .unwrap()
+            .id;
+        let run = doc.run.as_mut().unwrap();
+        run.advance(&mut doc.circuit, 0.2).unwrap();
+        doc.circuit.component_mut(start).unwrap().params.set_cell(0);
+        run.advance(&mut doc.circuit, 0.1).unwrap();
+        doc.circuit.component_mut(start).unwrap().params.set_cell(1);
+        run.advance(&mut doc.circuit, 1.7).unwrap();
+        run.running = false;
+        let pdf = report::build(&app.docs[0], report::Sections::default(), "17/12/2026").unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        if let Ok(path) = std::env::var("HYDROPNEU_PDF_PNEU") {
+            std::fs::write(path, &pdf).unwrap();
+        }
+    }
+
+    #[test]
     fn curves_zoom_and_cursors_with_the_mouse() {
         let ctx = egui::Context::default();
         let mut app = running_app(3.0);

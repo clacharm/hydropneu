@@ -711,4 +711,9 @@ Réglé le 16/12/2026 :
    lâche un ; une impulsion sur m donne un seul aller-retour, le bouton
    maintenu des cycles successifs. Repère d'un distributeur décalé du
    corps qui glisse ;
-   (d) aide et compte rendu.
+   (d) **fait (17/12/2026)** — propriétés et compte rendu : efforts
+   théoriques d'un vérin sous la pression du réseau (FRL, sinon source),
+   section et débit étranglé d'un réducteur (q = S/5 · p₁ abs · 60 L/min
+   normaux), came d'un galet, commandes des distributeurs sans commande
+   type ; « pilotage » sans « hydraulique » ; section Pneumatique du README.
+   La page d'aide d'ELEXIA suivra avec la prochaine montée de révision.

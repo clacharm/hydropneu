@@ -38,6 +38,18 @@ pub fn pressure_to_lift_bar(mass_kg: f64, area_cm2: f64) -> f64 {
     mass_kg * GRAVITY / (area_cm2 * 1.0e-4) / 1.0e5
 }
 
+/// Effort théorique d'un vérin (N) : pression relative sur une section.
+pub fn thrust_n(pressure_bar: f64, area_cm2: f64) -> f64 {
+    pressure_bar * 1.0e5 * area_cm2 * 1.0e-4
+}
+
+/// Débit d'air sonique d'un étranglement de `section_mm2` sous la pression
+/// relative amont, en L/min normaux (ISO 6358 : C ≈ S/5 L/(s·bar),
+/// q = C · p₁ absolue).
+pub fn sonic_flow_nlpm(section_mm2: f64, upstream_bar: f64) -> f64 {
+    section_mm2 / 5.0 * (upstream_bar + 1.01325) * 60.0
+}
+
 /// Puissance hydraulique (W).
 pub fn hydraulic_power_w(pressure_bar: f64, flow_lpm: f64) -> f64 {
     pressure_bar * 1.0e5 * flow_lpm / 60_000.0
@@ -77,6 +89,14 @@ mod tests {
     #[test]
     fn pressure_with_5000_kg() {
         assert!(close(pressure_to_lift_bar(5000.0, disc_area_cm2(100.0)), 62.45, 0.01));
+    }
+
+    #[test]
+    fn pneumatic_cylinder_and_restrictor() {
+        // Ø 32 sous 6 bar : 8,04 cm² × 6 bar = 482,5 N.
+        assert!(close(thrust_n(6.0, disc_area_cm2(32.0)), 482.5, 0.1));
+        // 1 mm² sous 7 bar : 0,2 L/(s·bar) × 8,013 bar × 60 = 96,2 L/min.
+        assert!(close(sonic_flow_nlpm(1.0, 7.0), 96.16, 0.01));
     }
 
     #[test]
