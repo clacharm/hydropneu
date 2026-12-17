@@ -717,3 +717,39 @@ Réglé le 16/12/2026 :
    normaux), came d'un galet, commandes des distributeurs sans commande
    type ; « pilotage » sans « hydraulique » ; section Pneumatique du README.
    La page d'aide d'ELEXIA suivra avec la prochaine montée de révision.
+8. **Compléter le matériel** (demande du 17/12/2026 : les quatre lots
+   ci-dessous, un commit par lot, chacun avec ses tests de validation contre
+   le calcul à la main et un rendu vérifié).
+   (a) **Mesures et petits manques** — tachymètre : instrument qui désigne
+   dans ses propriétés l'arbre mesuré (pompe, moteur hydraulique ou
+   pneumatique, vérin rotatif), comme la came d'un galet, et affiche la
+   vitesse en tr/min ; wattmètre hydraulique en ligne (P = p · Q, en W,
+   avec p et Q) ; étrangleur bidirectionnel pneumatique (section en mm²).
+   Les deux instruments rejoignent les courbes et le compte rendu.
+   (b) **Pneumatique séquentielle** — temporisation pneumatique (3/2
+   temporisé : pilotage à travers un étrangleur réglable dans un volume
+   interne, basculement au seuil, retour rapide par clapet) ; galet
+   escamotable (actionné seulement quand la tige se déplace vers lui :
+   impulsion, pour lever les signaux bloquants) ; distributeur 5/3
+   (centres fermé, à l'échappement, sous pression) ; soupape
+   d'échappement rapide ; réservoir d'air ; générateur de vide et
+   ventouse (effort de maintien). Montages : cycle continu A+ A−
+   (sélecteur à levier), A+ B+ A− B−, A+ B+ B− A− avec galets
+   escamotables, temporisation en fin de course.
+   (c) **Hydraulique complémentaire** — pompe à cylindrée variable
+   (cylindrée réglable, compensation de pression facultative) ; valve
+   d'équilibrage (charge motrice retenue, ouverture assistée par le
+   pilotage) ; diviseur de débit ; vérin rotatif (angle, couple) ; robinet
+   d'arrêt à ouverture réglable ; distributeur 4/3 à pilotage hydraulique
+   (orifices X et Y).
+   (d) **Électro-hydraulique et électropneumatique** — domaine électrique
+   sur le même schéma : alimentation 24 V (+ et 0 V), boutons et
+   interrupteurs (contact NO ou NF), relais (bobine K et contacts qui la
+   désignent), fins de course électriques (came sur un vérin, comme un
+   galet), pressostat (seuil sur une conduite), bobines Y de
+   distributeurs (commande électroaimant qui désigne sa bobine). Calcul :
+   à chaque pas, logique des contacts (chemins conducteurs entre + et
+   0 V, relais jusqu'à stabilité), puis manœuvre des distributeurs ;
+   fils colorés selon leur état. Montages : commande directe et indirecte
+   d'un vérin par électrovanne, auto-maintien, aller-retour par fins de
+   course.
