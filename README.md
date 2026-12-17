@@ -76,6 +76,28 @@ semi-automatique A+ A− avec capteurs a0 et a1, cycle continu temporisé,
 séquences A+ B+ A− B− et A+ B+ B− A− (galets escamotables). Valeurs vérifiées contre le
 calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
 
+### Commande électrique
+
+Le groupe **Électricité** du ruban (dans les deux espaces de travail) pose
+une alimentation 24 V, des boutons-poussoirs et interrupteurs (contact à
+fermeture NO ou à ouverture NF), des relais (bobine K, et contacts qui
+désignent leur bobine), des fins de course électriques (actionnés par la
+tige d'un vérin, comme un galet), un pressostat (seuil réglable, piqué sur
+une conduite), des bobines Y et un voyant. Une bobine Y désigne un
+distributeur et un côté : la commande de ce côté devient un électroaimant.
+Une borne reçoit plusieurs fils.
+
+En simulation, la logique des contacts est recalculée à chaque pas
+(relais jusqu'à stabilité) avant de manœuvrer les distributeurs ; les fils
+sont marron au + 24 V, bleus au 0 V, gris hors tension, et un
+court-circuit coupe tout. Un clic sur un bouton le tient appuyé, un clic
+sur un interrupteur le bascule.
+
+Exemples : électropneumatique 1 à 4 (commande directe, commande indirecte
+par relais, marche-arrêt par auto-maintien, aller-retour par fin de
+course) et électrohydraulique 1 (4/3 à deux bobines, pressostat et
+voyant), vérifiés par `cargo test -j 4 -p hydropneu-core elec_tests`.
+
 Convertir un montage Hydro+Pneu en image, sans l'interface :
 
 ```sh

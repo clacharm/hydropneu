@@ -1,0 +1,222 @@
+//! Partie commande électrique (docs/CADRAGE.md §7, étape 8 d).
+//!
+//! Logique de contacts en 24 V continu, sans courants ni tensions
+//! intermédiaires : les fils et les contacts fermés réunissent des bornes ;
+//! une charge (bobine, voyant) est alimentée quand l'une de ses bornes est
+//! reliée au + et l'autre au 0 V. Les relais changent leurs contacts, donc
+//! le calcul recommence jusqu'à ce qu'ils ne bougent plus (auto-maintien,
+//! verrouillages).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::catalog::{Params, PortDomain};
+use crate::circuit::{Circuit, ComponentId, PortRef};
+
+/// Relais qui battent (montage oscillant) : on garde le dernier état.
+const MAX_PASSES: usize = 32;
+
+/// Potentiel d'une borne.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Potential {
+    /// Reliée au + de l'alimentation.
+    Plus,
+    /// Reliée au 0 V.
+    Zero,
+    /// Reliée ni à l'un ni à l'autre.
+    Floating,
+}
+
+/// Bornes électriques réunies par les fils.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Wiring {
+    /// Nœud de chaque borne, par composant.
+    node: HashMap<ComponentId, Vec<(&'static str, usize)>>,
+    count: usize,
+}
+
+fn find(parent: &mut [usize], i: usize) -> usize {
+    let mut r = i;
+    while parent[r] != r {
+        r = parent[r];
+    }
+    let mut i = i;
+    while parent[i] != r {
+        let next = parent[i];
+        parent[i] = r;
+        i = next;
+    }
+    r
+}
+
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra != rb {
+        parent[ra] = rb;
+    }
+}
+
+impl Wiring {
+    pub fn new(circuit: &Circuit) -> Self {
+        let mut flat: HashMap<(ComponentId, &'static str), usize> = HashMap::new();
+        for c in &circuit.components {
+            for p in c.kind().ports() {
+                if p.domain == PortDomain::Electrical {
+                    let n = flat.len();
+                    flat.insert((c.id, p.id), n);
+                }
+            }
+        }
+        let mut parent: Vec<usize> = (0..flat.len()).collect();
+        let key = |r: &PortRef| {
+            let c = circuit.component(r.component)?;
+            let spec = c.kind().port(&r.port)?;
+            flat.get(&(c.id, spec.id)).copied()
+        };
+        for conn in &circuit.connections {
+            if let (Some(a), Some(b)) = (key(&conn.a), key(&conn.b)) {
+                union(&mut parent, a, b);
+            }
+        }
+        let mut roots: HashMap<usize, usize> = HashMap::new();
+        let mut entries: Vec<_> = flat.into_iter().collect();
+        entries.sort_by_key(|(_, i)| *i);
+        let mut node: HashMap<ComponentId, Vec<(&'static str, usize)>> = HashMap::new();
+        for ((id, port), i) in entries {
+            let r = find(&mut parent, i);
+            let n = roots.len();
+            node.entry(id).or_default().push((port, *roots.entry(r).or_insert(n)));
+        }
+        Self {
+            node,
+            count: roots.len(),
+        }
+    }
+
+    pub fn node(&self, id: ComponentId, port: &str) -> Option<usize> {
+        self.node.get(&id)?.iter().find(|(p, _)| *p == port).map(|(_, n)| *n)
+    }
+
+    fn pair(&self, id: ComponentId, a: &str, b: &str) -> Option<(usize, usize)> {
+        Some((self.node(id, a)?, self.node(id, b)?))
+    }
+}
+
+/// État de la partie commande après un calcul.
+#[derive(Clone, Debug, Default)]
+pub(super) struct State {
+    /// Relais dont la bobine est alimentée.
+    pub relays: HashSet<ComponentId>,
+    /// Charges alimentées : bobines de relais et de distributeurs, voyants.
+    pub energized: HashSet<ComponentId>,
+    /// Contacts fermés (boutons, contacts de relais, capteurs).
+    pub closed: HashSet<ComponentId>,
+    /// Capteurs actionnés (fins de course, pressostats).
+    pub sensed: HashSet<ComponentId>,
+    /// Potentiel de chaque nœud.
+    pub potential: Vec<Potential>,
+    /// Le + touche le 0 V par des contacts fermés : rien n'est alimenté.
+    pub short: bool,
+}
+
+/// Contact fermé ou non, d'après les relais et les capteurs actuels.
+fn contact_closed(
+    id: ComponentId,
+    params: &Params,
+    relays: &HashSet<ComponentId>,
+    sensed: &HashSet<ComponentId>,
+) -> Option<bool> {
+    Some(match *params {
+        Params::ManualSwitch {
+            normally_open,
+            actuated,
+            ..
+        } => actuated == normally_open,
+        Params::RelayContact { relay, normally_open } => relay.is_some_and(|r| relays.contains(&r)) == normally_open,
+        Params::LimitSwitch { normally_open, .. } | Params::PressureSwitch { normally_open, .. } => {
+            sensed.contains(&id) == normally_open
+        }
+        _ => return None,
+    })
+}
+
+/// Résout la logique des contacts ; `previous` donne l'état des relais au
+/// pas précédent (mémoire d'un auto-maintien).
+pub(super) fn solve(
+    wiring: &Wiring,
+    parts: &[(ComponentId, &Params)],
+    sensed: HashSet<ComponentId>,
+    previous: &State,
+) -> State {
+    let mut relays = previous.relays.clone();
+    let mut state = State::default();
+    for _ in 0..MAX_PASSES {
+        let mut parent: Vec<usize> = (0..wiring.count).collect();
+        let mut closed = HashSet::new();
+        for &(id, params) in parts {
+            let Some(true) = contact_closed(id, params, &relays, &sensed) else {
+                continue;
+            };
+            closed.insert(id);
+            if let Some((a, b)) = wiring.pair(id, "1", "2") {
+                union(&mut parent, a, b);
+            }
+        }
+        let mut plus = HashSet::new();
+        let mut zero = HashSet::new();
+        for &(id, params) in parts {
+            if matches!(params, Params::PowerSupply) {
+                if let Some((p, z)) = wiring.pair(id, "+", "0V") {
+                    plus.insert(find(&mut parent, p));
+                    zero.insert(find(&mut parent, z));
+                }
+            }
+        }
+        let short = plus.intersection(&zero).next().is_some();
+        let mut energized = HashSet::new();
+        if !short {
+            for &(id, params) in parts {
+                if !matches!(params, Params::RelayCoil | Params::SolenoidCoil { .. } | Params::Lamp) {
+                    continue;
+                }
+                let Some((a, b)) = wiring.pair(id, "A1", "A2") else {
+                    continue;
+                };
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if (plus.contains(&ra) && zero.contains(&rb)) || (zero.contains(&ra) && plus.contains(&rb)) {
+                    energized.insert(id);
+                }
+            }
+        }
+        let next: HashSet<ComponentId> = parts
+            .iter()
+            .filter(|(id, p)| matches!(p, Params::RelayCoil) && energized.contains(id))
+            .map(|(id, _)| *id)
+            .collect();
+        let potential = (0..wiring.count)
+            .map(|n| {
+                let r = find(&mut parent, n);
+                if plus.contains(&r) {
+                    Potential::Plus
+                } else if zero.contains(&r) {
+                    Potential::Zero
+                } else {
+                    Potential::Floating
+                }
+            })
+            .collect();
+        let stable = next == relays;
+        state = State {
+            relays: next.clone(),
+            energized,
+            closed,
+            sensed: sensed.clone(),
+            potential,
+            short,
+        };
+        if stable {
+            break;
+        }
+        relays = next;
+    }
+    state
+}

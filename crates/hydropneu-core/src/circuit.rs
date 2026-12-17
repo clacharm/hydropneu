@@ -263,6 +263,18 @@ impl Circuit {
         if !self.effective_domain(&a)?.joins(self.effective_domain(&b)?) {
             return Err(CircuitError::DomainMismatch);
         }
+        // Une borne électrique reçoit plusieurs fils (le même fil, une fois).
+        if self.port_domain(&a)? == PortDomain::Electrical {
+            if self
+                .connections
+                .iter()
+                .any(|c| (c.a == a && c.b == b) || (c.a == b && c.b == a))
+            {
+                return Err(CircuitError::SamePort);
+            }
+            self.connections.push(Connection { a, b, waypoints });
+            return Ok(());
+        }
         for r in [&a, &b] {
             if self.is_connected(r) {
                 let tag = self.component(r.component).map(|c| c.tag.clone()).unwrap_or_default();

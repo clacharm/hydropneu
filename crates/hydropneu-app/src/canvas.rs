@@ -147,6 +147,7 @@ fn paint_color(paint: Paint, pal: &Palette) -> Color32 {
         Paint::Ink => pal.ink,
         Paint::Background => pal.canvas,
         Paint::AccentSoft => pal.accent_soft,
+        Paint::Lit => Color32::from_rgb(0xf5, 0xc5, 0x42),
     }
 }
 
@@ -258,13 +259,14 @@ fn paint_grid(painter: &Painter, rect: Rect, tf: &Transform, pal: &Palette) {
 }
 
 /// Orifice libre sous un point de l'écran, et sa position (repère du schéma).
+/// Une borne électrique reçoit plusieurs fils : elle reste libre.
 fn free_port_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<(PortRef, V)> {
     let reach = (0.7 * tf.scale).max(7.0);
     let mut best: Option<(f32, PortRef, V)> = None;
     for c in &doc.circuit.components {
         for spec in c.params.ports() {
             let port = PortRef::new(c.id, spec.id);
-            if doc.circuit.is_connected(&port) {
+            if spec.domain != PortDomain::Electrical && doc.circuit.is_connected(&port) {
                 continue;
             }
             let Some(w) = sym::port_world(c, spec.id) else { continue };
@@ -530,7 +532,10 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
     for c in &doc.circuit.components {
         for spec in c.params.ports() {
             let port = PortRef::new(c.id, spec.id);
-            if doc.circuit.is_connected(&port) {
+            // Borne électrique déjà raccordée : montrée seulement pendant un
+            // tracé, pour y ajouter un fil.
+            let extra = wiring && spec.domain == PortDomain::Electrical;
+            if doc.circuit.is_connected(&port) && !extra {
                 continue;
             }
             let Some(w) = sym::port_world(c, spec.id) else { continue };
@@ -584,12 +589,28 @@ fn paint_connection(
     highlight: Option<Color32>,
 ) {
     let Some(pts) = route(doc, conn) else { return };
-    let mechanical = doc
+    let domain = doc
         .circuit
         .component(conn.a.component)
         .and_then(|c| c.kind().port(&conn.a.port))
-        .is_some_and(|p| p.domain == PortDomain::Mechanical);
-    if mechanical {
+        .map(|p| p.domain);
+    if domain == Some(PortDomain::Electrical) {
+        // Fil : + 24 V en marron, 0 V en bleu, hors tension en gris.
+        use hydropneu_core::sim::Potential;
+        let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
+        let color = match doc.run.as_ref().and_then(|r| r.engine.potential(&doc.circuit, &conn.a)) {
+            Some(Potential::Plus) => Color32::from_rgb(0xc0, 0x6a, 0x2b),
+            Some(Potential::Zero) => Color32::from_rgb(0x2f, 0x7f, 0xd6),
+            _ => pal.pipe,
+        };
+        let width = if highlight.is_some() { 2.0 } else { 1.0 };
+        painter.add(Shape::line(
+            screen,
+            Stroke::new(line_width(Line::Thin, tf.scale) * width, highlight.unwrap_or(color)),
+        ));
+        return;
+    }
+    if domain == Some(PortDomain::Mechanical) {
         // Arbre : trait double.
         let half = 0.22 * tf.scale;
         let stroke = Stroke::new(line_width(Line::Thin, tf.scale), highlight.unwrap_or(pal.shaft));
@@ -623,8 +644,25 @@ fn paint_connection(
     }
 }
 
+/// Partie électrique : contact actionné, bobine ou voyant alimenté.
+fn elec_active(doc: &Document, c: &Component) -> bool {
+    if let Params::ManualSwitch { actuated, .. } = c.params {
+        return actuated;
+    }
+    let Some(run) = &doc.run else { return false };
+    match c.params {
+        Params::RelayContact { normally_open, .. }
+        | Params::LimitSwitch { normally_open, .. }
+        | Params::PressureSwitch { normally_open, .. } => run.engine.contact_closed(c.id) == normally_open,
+        Params::RelayCoil | Params::SolenoidCoil { .. } | Params::Lamp => run.engine.energized(c.id),
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_component(
     painter: &Painter,
+    tag: &str,
     c: &Component,
     tf: &Transform,
     pal: &Palette,
@@ -655,7 +693,7 @@ fn paint_component(
         painter.text(
             tf.to_screen(tag_at),
             Align2::LEFT_TOP,
-            &c.tag,
+            tag,
             FontId::proportional((0.95 * tf.scale).clamp(9.0, 18.0)),
             if selected { pal.accent } else { pal.text_dim },
         );
@@ -839,6 +877,15 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
             // Une case momentanée a déjà été prise à l'appui (et rendue au relâchement).
             let cell = cell_under(doc, &tf, id, p);
             if let (Some(cell), Some(c)) = (cell, doc.circuit.component_mut(id)) {
+                // Interrupteur à accrochage : un clic le bascule.
+                let cell = match c.params {
+                    Params::ManualSwitch {
+                        latching: true,
+                        actuated,
+                        ..
+                    } => usize::from(actuated),
+                    _ => cell,
+                };
                 if !c.params.is_momentary(cell) && c.params.set_cell(cell) {
                     doc.dirty = true;
                 }
@@ -882,9 +929,11 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                     .unwrap_or(0.0) as f32
             }),
             valve_shift: doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0),
+            active: elec_active(doc, c),
         };
         paint_component(
             &painter,
+            &sym::shown_tag(&doc.circuit, c),
             c,
             &tf,
             pal,

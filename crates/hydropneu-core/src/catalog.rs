@@ -58,6 +58,14 @@ pub enum ComponentKind {
     QuickExhaust,
     VacuumGenerator,
     SuctionCup,
+    PowerSupply,
+    ManualSwitch,
+    RelayCoil,
+    RelayContact,
+    LimitSwitch,
+    PressureSwitch,
+    SolenoidCoil,
+    Lamp,
 }
 
 /// Espace de travail : le catalogue que propose le ruban. Un montage garde le
@@ -99,10 +107,12 @@ pub enum Family {
     Conditioning,
     Fittings,
     Measurement,
+    /// Partie commande électrique (24 V).
+    Electrical,
 }
 
 impl Family {
-    pub const ALL: [Family; 10] = [
+    pub const ALL: [Family; 11] = [
         Family::Sources,
         Family::Distribution,
         Family::Blocking,
@@ -113,6 +123,7 @@ impl Family {
         Family::Conditioning,
         Family::Fittings,
         Family::Measurement,
+        Family::Electrical,
     ];
 
     pub fn label(self) -> &'static str {
@@ -127,6 +138,7 @@ impl Family {
             Family::Conditioning => "Conditionnement",
             Family::Fittings => "Raccords",
             Family::Measurement => "Mesure",
+            Family::Electrical => "Électricité",
         }
     }
 }
@@ -142,18 +154,20 @@ pub enum PortDomain {
     Fluid,
     /// Arbre en rotation (moteur ↔ pompe).
     Mechanical,
+    /// Borne électrique (24 V continu) ; une borne reçoit plusieurs fils.
+    Electrical,
 }
 
 impl PortDomain {
     /// Vrai pour un orifice où passe un fluide (huile ou air).
     pub fn is_fluid(self) -> bool {
-        self != PortDomain::Mechanical
+        matches!(self, PortDomain::Hydraulic | PortDomain::Pneumatic | PortDomain::Fluid)
     }
 
     /// Deux orifices de ces domaines peuvent-ils être reliés ?
     pub fn joins(self, other: PortDomain) -> bool {
         match (self, other) {
-            (PortDomain::Mechanical, o) | (o, PortDomain::Mechanical) => o == PortDomain::Mechanical,
+            (a, b) if !a.is_fluid() || !b.is_fluid() => a == b,
             (PortDomain::Fluid, _) | (_, PortDomain::Fluid) => true,
             (a, b) => a == b,
         }
@@ -267,10 +281,22 @@ const VACUUM_PORTS: &[PortSpec] = &[
     air("2", "2 (vide)"),
     exhaust("3", "3 (échappement)"),
 ];
+const fn elec(id: &'static str, label: &'static str) -> PortSpec {
+    port(id, label, PortDomain::Electrical)
+}
+
+const SUPPLY_PORTS: &[PortSpec] = &[elec("+", "+24 V"), elec("0V", "0 V")];
+const CONTACT_PORTS: &[PortSpec] = &[elec("1", "borne 1"), elec("2", "borne 2")];
+const COIL_PORTS: &[PortSpec] = &[elec("A1", "A1"), elec("A2", "A2")];
+const PRESSURE_SWITCH_PORTS: &[PortSpec] = &[
+    fluid("p", "prise de pression"),
+    elec("1", "borne 1"),
+    elec("2", "borne 2"),
+];
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 48] = [
+    pub const ALL: [ComponentKind; 56] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -319,6 +345,14 @@ impl ComponentKind {
         ComponentKind::QuickExhaust,
         ComponentKind::VacuumGenerator,
         ComponentKind::SuctionCup,
+        ComponentKind::PowerSupply,
+        ComponentKind::ManualSwitch,
+        ComponentKind::RelayCoil,
+        ComponentKind::RelayContact,
+        ComponentKind::LimitSwitch,
+        ComponentKind::PressureSwitch,
+        ComponentKind::SolenoidCoil,
+        ComponentKind::Lamp,
     ];
 
     pub fn label(self) -> &'static str {
@@ -371,6 +405,14 @@ impl ComponentKind {
             ComponentKind::QuickExhaust => "Soupape d'échappement rapide",
             ComponentKind::VacuumGenerator => "Générateur de vide (venturi)",
             ComponentKind::SuctionCup => "Ventouse",
+            ComponentKind::PowerSupply => "Alimentation 24 V",
+            ComponentKind::ManualSwitch => "Bouton-poussoir ou interrupteur",
+            ComponentKind::RelayCoil => "Bobine de relais",
+            ComponentKind::RelayContact => "Contact de relais",
+            ComponentKind::LimitSwitch => "Fin de course électrique",
+            ComponentKind::PressureSwitch => "Pressostat",
+            ComponentKind::SolenoidCoil => "Bobine de distributeur (électroaimant)",
+            ComponentKind::Lamp => "Voyant",
         }
     }
 
@@ -425,6 +467,14 @@ impl ComponentKind {
             ComponentKind::QuickExhaust => "Échappement\nrapide",
             ComponentKind::VacuumGenerator => "Générateur\nde vide",
             ComponentKind::SuctionCup => "Ventouse",
+            ComponentKind::PowerSupply => "Alimentation\n24 V",
+            ComponentKind::ManualSwitch => "Bouton,\ninterrupteur",
+            ComponentKind::RelayCoil => "Bobine\nde relais",
+            ComponentKind::RelayContact => "Contact\nde relais",
+            ComponentKind::LimitSwitch => "Fin de\ncourse",
+            ComponentKind::PressureSwitch => "Pressostat",
+            ComponentKind::SolenoidCoil => "Bobine\nd'électrovanne",
+            ComponentKind::Lamp => "Voyant",
         }
     }
 
@@ -473,6 +523,16 @@ impl ComponentKind {
             ComponentKind::QuickExhaust => "SER",
             ComponentKind::VacuumGenerator => "GV",
             ComponentKind::SuctionCup => "VEN",
+            // Repérage IEC 81346 : G alimentation, S commande manuelle, K
+            // relais (ses contacts : C, avec le repère du relais affiché), B
+            // capteur, Y électroaimant, H voyant.
+            ComponentKind::PowerSupply => "G",
+            ComponentKind::ManualSwitch => "S",
+            ComponentKind::RelayCoil => "K",
+            ComponentKind::RelayContact => "C",
+            ComponentKind::LimitSwitch | ComponentKind::PressureSwitch => "B",
+            ComponentKind::SolenoidCoil => "Y",
+            ComponentKind::Lamp => "H",
         }
     }
 
@@ -486,7 +546,7 @@ impl ComponentKind {
             .map(|p| p.domain)
         {
             Some(PortDomain::Pneumatic) => workspace == Workspace::Pneumatic,
-            Some(PortDomain::Fluid) => true,
+            Some(PortDomain::Fluid | PortDomain::Electrical) => true,
             _ => workspace == Workspace::Hydraulic,
         }
     }
@@ -516,6 +576,14 @@ impl ComponentKind {
             K::AirTank => Family::Conditioning,
             K::ShuttleValve | K::TwoPressureValve => Family::Logic,
             K::Silencer => Family::Conditioning,
+            K::PowerSupply
+            | K::ManualSwitch
+            | K::RelayCoil
+            | K::RelayContact
+            | K::LimitSwitch
+            | K::PressureSwitch
+            | K::SolenoidCoil
+            | K::Lamp => Family::Electrical,
         }
     }
 
@@ -562,6 +630,10 @@ impl ComponentKind {
             K::PneuDoubleActingCylinder => PNEU_CYLINDER_PORTS,
             K::PneuSingleActingCylinder => PNEU_SINGLE_ACTING_PORTS,
             K::ShuttleValve | K::TwoPressureValve => LOGIC_PORTS,
+            K::PowerSupply => SUPPLY_PORTS,
+            K::ManualSwitch | K::RelayContact | K::LimitSwitch => CONTACT_PORTS,
+            K::RelayCoil | K::SolenoidCoil | K::Lamp => COIL_PORTS,
+            K::PressureSwitch => PRESSURE_SWITCH_PORTS,
         }
     }
 
@@ -731,6 +803,30 @@ impl ComponentKind {
             K::ShuttleValve => Params::ShuttleValve,
             K::TwoPressureValve => Params::TwoPressureValve,
             K::Silencer => Params::Silencer,
+            K::PowerSupply => Params::PowerSupply,
+            K::ManualSwitch => Params::ManualSwitch {
+                normally_open: true,
+                latching: false,
+                actuated: false,
+            },
+            K::RelayCoil => Params::RelayCoil,
+            K::RelayContact => Params::RelayContact {
+                relay: None,
+                normally_open: true,
+            },
+            K::LimitSwitch => Params::LimitSwitch {
+                cam: None,
+                normally_open: true,
+            },
+            K::PressureSwitch => Params::PressureSwitch {
+                set_pressure_bar: 50.0,
+                normally_open: true,
+            },
+            K::SolenoidCoil => Params::SolenoidCoil {
+                valve: None,
+                side: CoilSide::Left,
+            },
+            K::Lamp => Params::Lamp,
         }
     }
 }
@@ -1023,6 +1119,17 @@ impl ControlPreset {
     }
 }
 
+/// Côté d'un distributeur que manœuvre une bobine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoilSide {
+    /// Amène la case de gauche (Y1, 14).
+    #[default]
+    Left,
+    /// Amène la case de droite (Y2, 12).
+    Right,
+}
+
 /// Paramètres d'un composant ; la variante donne sa nature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1269,6 +1376,46 @@ pub enum Params {
     /// Cellule ET : la sortie prend la plus faible des deux pressions d'entrée.
     TwoPressureValve,
     Silencer,
+    /// Alimentation continue 24 V : bornes + et 0 V.
+    PowerSupply,
+    /// Contact manœuvré à la main : bouton-poussoir (revient au repos quand
+    /// on le lâche) ou interrupteur à accrochage (`latching`).
+    ManualSwitch {
+        normally_open: bool,
+        #[serde(default)]
+        latching: bool,
+        #[serde(default)]
+        actuated: bool,
+    },
+    /// Bobine de relais (K) : ses contacts la désignent.
+    RelayCoil,
+    /// Contact d'un relais, ouvert (NO) ou fermé (NF) au repos.
+    RelayContact {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<ComponentId>,
+        normally_open: bool,
+    },
+    /// Fin de course électrique : la tige d'un vérin l'actionne, comme un
+    /// galet.
+    LimitSwitch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cam: Option<Cam>,
+        normally_open: bool,
+    },
+    /// Pressostat : contact actionné au-dessus du seuil.
+    PressureSwitch {
+        set_pressure_bar: f64,
+        normally_open: bool,
+    },
+    /// Bobine d'électroaimant (Y) : manœuvre un côté d'un distributeur.
+    SolenoidCoil {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        valve: Option<ComponentId>,
+        #[serde(default)]
+        side: CoilSide,
+    },
+    /// Voyant lumineux (H).
+    Lamp,
 }
 
 /// Paramètre numérique modifiable, pour le panneau de propriétés.
@@ -1342,6 +1489,14 @@ impl Params {
             Params::ShuttleValve => K::ShuttleValve,
             Params::TwoPressureValve => K::TwoPressureValve,
             Params::Silencer => K::Silencer,
+            Params::PowerSupply => K::PowerSupply,
+            Params::ManualSwitch { .. } => K::ManualSwitch,
+            Params::RelayCoil => K::RelayCoil,
+            Params::RelayContact { .. } => K::RelayContact,
+            Params::LimitSwitch { .. } => K::LimitSwitch,
+            Params::PressureSwitch { .. } => K::PressureSwitch,
+            Params::SolenoidCoil { .. } => K::SolenoidCoil,
+            Params::Lamp => K::Lamp,
         }
     }
 
@@ -1368,9 +1523,12 @@ impl Params {
     /// Distributeur dont la position suit des signaux (pilotage, galet) :
     /// le moteur de calcul le manœuvre lui-même.
     pub fn is_automatic(&self) -> bool {
-        let auto = |s: &Side| matches!(s.command, Command::Pilot | Command::Roller);
+        let auto = |s: &Side| matches!(s.command, Command::Pilot | Command::Roller | Command::Solenoid);
         match self {
-            Params::Valve43 { controls, .. }
+            Params::Valve22 { controls, .. }
+            | Params::Valve32 { controls, .. }
+            | Params::Valve42 { controls, .. }
+            | Params::Valve43 { controls, .. }
             | Params::PneuValve32 { controls, .. }
             | Params::PneuValve52 { controls, .. }
             | Params::PneuValve53 { controls, .. } => auto(&controls.left) || auto(&controls.right),
@@ -1381,14 +1539,16 @@ impl Params {
     /// Came d'un distributeur à galet.
     pub fn cam(&self) -> Option<Cam> {
         match self {
-            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } => *cam,
+            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } | Params::LimitSwitch { cam, .. } => *cam,
             _ => None,
         }
     }
 
     pub fn cam_mut(&mut self) -> Option<&mut Option<Cam>> {
         match self {
-            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } => Some(cam),
+            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } | Params::LimitSwitch { cam, .. } => {
+                Some(cam)
+            }
             _ => None,
         }
     }
@@ -1501,6 +1661,9 @@ impl Params {
                 vec![field("Pression réglée", "bar", set_pressure_bar, 0.5, 10.0)]
             }
             Params::AirTank { volume_l } => vec![field("Volume", "L", volume_l, 0.01, 100.0)],
+            Params::PressureSwitch { set_pressure_bar, .. } => {
+                vec![field("Seuil", "bar", set_pressure_bar, 0.1, 400.0)]
+            }
             Params::SuctionCup {
                 diameter_mm,
                 load_mass_kg,
@@ -1611,7 +1774,14 @@ impl Params {
             | Params::VacuumGenerator
             | Params::ShuttleValve
             | Params::TwoPressureValve
-            | Params::Silencer => Vec::new(),
+            | Params::Silencer
+            | Params::PowerSupply
+            | Params::ManualSwitch { .. }
+            | Params::RelayCoil
+            | Params::RelayContact { .. }
+            | Params::LimitSwitch { .. }
+            | Params::SolenoidCoil { .. }
+            | Params::Lamp => Vec::new(),
         }
     }
 
@@ -1646,6 +1816,7 @@ impl Params {
     pub fn cell_count(&self) -> Option<usize> {
         match self {
             Params::Valve43 { .. } | Params::PneuValve53 { .. } => Some(3),
+            Params::ManualSwitch { .. } => Some(2),
             Params::Valve22 { .. }
             | Params::Valve32 { .. }
             | Params::Valve42 { .. }
@@ -1658,6 +1829,9 @@ impl Params {
     /// Case où les ressorts ramènent le tiroir, s'il y en a : celle du côté
     /// du ressort, la case centrale si les deux côtés en ont (3 positions).
     pub fn rest_cell(&self) -> Option<usize> {
+        if let Params::ManualSwitch { latching, .. } = self {
+            return (!latching).then_some(1);
+        }
         let c = self.controls()?;
         let last = self.cell_count()? - 1;
         match (c.left.spring, c.right.spring) {
@@ -1673,6 +1847,9 @@ impl Params {
     /// Un levier garde sa position (levier à crans), comme les distributeurs
     /// des montages Hydro+Pneu.
     pub fn is_momentary(&self, cell: usize) -> bool {
+        if let Params::ManualSwitch { latching, .. } = self {
+            return !latching && cell == 0;
+        }
         let (Some(c), Some(rest), Some(n)) = (self.controls(), self.rest_cell(), self.cell_count()) else {
             return false;
         };
@@ -1705,7 +1882,8 @@ impl Params {
             | Params::Valve32 { actuated, .. }
             | Params::Valve42 { actuated, .. }
             | Params::PneuValve32 { actuated, .. }
-            | Params::PneuValve52 { actuated, .. } => Some(if *actuated { 0 } else { 1 }),
+            | Params::PneuValve52 { actuated, .. }
+            | Params::ManualSwitch { actuated, .. } => Some(if *actuated { 0 } else { 1 }),
             _ => None,
         }
     }
@@ -1724,6 +1902,7 @@ impl Params {
             | Params::Valve42 { actuated, .. }
             | Params::PneuValve32 { actuated, .. }
             | Params::PneuValve52 { actuated, .. }
+            | Params::ManualSwitch { actuated, .. }
                 if cell < 2 =>
             {
                 *actuated = cell == 0

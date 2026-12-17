@@ -33,6 +33,8 @@ pub enum Paint {
     Background,
     /// Mise en évidence douce (case active d'un distributeur).
     AccentSoft,
+    /// Voyant allumé.
+    Lit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,9 @@ pub struct Dynamic {
     /// grille) : les orifices restent fixes et la case active vient sous les
     /// conduites. 0 : position de repos dessinée (schéma normalisé).
     pub valve_shift: f32,
+    /// Partie électrique : contact actionné (bouton appuyé, relais
+    /// alimenté, capteur atteint), bobine ou voyant alimenté.
+    pub active: bool,
 }
 
 /// Coulissement qui amène la case active d'un distributeur sous ses orifices
@@ -157,6 +162,44 @@ fn adjustable_spring(out: &mut Vec<Prim>) {
         Line::Thin,
     ));
     arrow([2.3, 1.6], [4.4, -1.6], Line::Thin, out);
+}
+
+/// Contact électrique vertical (bornes en (0, -3) et (0, 3)) : ouvert (NO)
+/// ou fermé (NF) au repos, dessiné dans sa position actionnée si
+/// `actuated`. Rend l'abscisse de la lame à mi-hauteur, où s'accroche
+/// l'organe de commande.
+fn contact(normally_open: bool, actuated: bool, out: &mut Vec<Prim>) -> f32 {
+    let closed = actuated == normally_open;
+    out.push(seg([0.0, -3.0], [0.0, -1.5], Line::Normal));
+    out.push(seg([0.0, 1.5], [0.0, 3.0], Line::Normal));
+    if !normally_open {
+        // Contact à ouverture : butée tournée vers la lame.
+        out.push(seg([0.0, -1.5], [1.0, -1.5], Line::Normal));
+    }
+    let end = match (closed, normally_open) {
+        (true, true) => [0.2, -1.6],
+        (true, false) => [1.2, -1.8],
+        (false, _) => [-1.3, -1.3],
+    };
+    out.push(seg([0.0, 1.5], end, Line::Normal));
+    end[0] * 1.5 / (1.5 - end[1])
+}
+
+/// Commande d'un contact : trait mixte de la lame vers la gauche.
+fn contact_link(blade_x: f32, to: f32, out: &mut Vec<Prim>) {
+    out.push(seg([blade_x, 0.0], [to, 0.0], Line::Dashed));
+}
+
+/// Bobine (relais, électroaimant) ou charge rectangulaire entre A1 et A2.
+fn coil(active: bool, out: &mut Vec<Prim>) {
+    out.push(seg([0.0, -3.0], [0.0, -1.1], Line::Normal));
+    out.push(seg([0.0, 1.1], [0.0, 3.0], Line::Normal));
+    out.push(rect(
+        [-1.8, -1.1],
+        [1.8, 1.1],
+        Line::Normal,
+        Some(if active { Paint::AccentSoft } else { Paint::Background }),
+    ));
 }
 
 /// Valve de pression à action directe (limiteur, clapet de séquence).
@@ -390,6 +433,17 @@ pub fn symbol_in(params: &Params, dynamic: Dynamic, connected: impl Fn(&str) -> 
 }
 
 /// Symbole d'un composant du schéma (échappements libres compris).
+/// Repère affiché d'un composant : un contact de relais porte celui de son
+/// relais (K1), comme sur un schéma électrique.
+pub fn shown_tag(circuit: &Circuit, c: &Component) -> String {
+    match c.params {
+        Params::RelayContact { relay: Some(k), .. } => {
+            circuit.component(k).map_or_else(|| c.tag.clone(), |k| k.tag.clone())
+        }
+        _ => c.tag.clone(),
+    }
+}
+
 pub fn component_symbol(circuit: &Circuit, c: &Component, dynamic: Dynamic) -> Vec<Prim> {
     symbol_in(&c.params, dynamic, |port| {
         circuit.is_connected(&hydropneu_core::PortRef::new(c.id, port))
@@ -527,6 +581,86 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 line: Line::Thin,
                 fill: Some(Paint::Ink),
             });
+        }
+        Params::PowerSupply => {
+            out.push(seg([0.0, -3.0], [0.0, -2.0], Line::Normal));
+            out.push(seg([0.0, 2.0], [0.0, 3.0], Line::Normal));
+            out.push(rect([-2.2, -2.0], [2.2, 2.0], Line::Normal, Some(Paint::Background)));
+            out.push(Prim::Text {
+                pos: [0.0, 0.0],
+                text: "24 V",
+                size: 1.3,
+            });
+            out.push(Prim::Text {
+                pos: [-1.3, -1.2],
+                text: "+",
+                size: 1.1,
+            });
+            out.push(Prim::Text {
+                pos: [-1.3, 1.2],
+                text: "−",
+                size: 1.1,
+            });
+        }
+        Params::ManualSwitch {
+            normally_open,
+            latching,
+            ..
+        } => {
+            let x = contact(*normally_open, dynamic.active, &mut out);
+            contact_link(x, -3.2, &mut out);
+            if *latching {
+                // Interrupteur : levier à accrochage.
+                out.push(seg([-3.2, 0.0], [-3.9, -0.9], Line::Normal));
+                out.push(polyline(&[[-2.4, -0.5], [-2.0, 0.0], [-2.4, 0.5]], Line::Thin));
+            } else {
+                // Bouton-poussoir.
+                out.push(polyline(
+                    &[[-3.7, -0.9], [-3.2, -0.9], [-3.2, 0.9], [-3.7, 0.9]],
+                    Line::Normal,
+                ));
+            }
+        }
+        Params::RelayContact { normally_open, .. } => {
+            contact(*normally_open, dynamic.active, &mut out);
+        }
+        Params::LimitSwitch { normally_open, .. } => {
+            let x = contact(*normally_open, dynamic.active, &mut out);
+            contact_link(x, -2.6, &mut out);
+            out.push(Prim::Circle {
+                c: [-3.2, 0.0],
+                r: 0.6,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+        }
+        Params::PressureSwitch { normally_open, .. } => {
+            let x = contact(*normally_open, dynamic.active, &mut out);
+            contact_link(x, -2.4, &mut out);
+            out.push(rect([-3.6, -0.8], [-2.4, 0.8], Line::Normal, Some(Paint::Background)));
+            out.push(Prim::Text {
+                pos: [-3.0, 0.0],
+                text: "p",
+                size: 1.1,
+            });
+            out.push(seg([-4.5, 0.0], [-3.6, 0.0], Line::Normal));
+        }
+        Params::RelayCoil => coil(dynamic.active, &mut out),
+        Params::SolenoidCoil { .. } => {
+            coil(dynamic.active, &mut out);
+            out.push(seg([-1.8, 1.1], [1.8, -1.1], Line::Thin));
+        }
+        Params::Lamp => {
+            out.push(seg([0.0, -3.0], [0.0, -1.4], Line::Normal));
+            out.push(seg([0.0, 1.4], [0.0, 3.0], Line::Normal));
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 1.4,
+                line: Line::Normal,
+                fill: Some(if dynamic.active { Paint::Lit } else { Paint::Background }),
+            });
+            out.push(seg([-0.99, -0.99], [0.99, 0.99], Line::Thin));
+            out.push(seg([-0.99, 0.99], [0.99, -0.99], Line::Thin));
         }
         Params::HydraulicMotor { .. } => {
             out.push(Prim::Circle {
@@ -1051,6 +1185,9 @@ fn cells(kind: ComponentKind) -> &'static [f32] {
         | ComponentKind::PneuValve32
         | ComponentKind::PneuValve52 => &[-6.0, 0.0],
         ComponentKind::PneuValve53 => &[-9.0, -3.0, 3.0],
+        // Bouton ou interrupteur : tout le symbole est une seule « case »,
+        // celle de la position actionnée.
+        ComponentKind::ManualSwitch => &[-3.0],
         _ => &[],
     }
 }
@@ -1215,6 +1352,13 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
         (K::ShuttleValve | K::TwoPressureValve, "b") => [3.0, 0.0],
         (K::ShuttleValve | K::TwoPressureValve, "out") => [0.0, -2.0],
         (K::Silencer, "port") => [0.0, 0.0],
+        (K::ManualSwitch | K::RelayContact | K::LimitSwitch | K::PressureSwitch, "1") => [0.0, -3.0],
+        (K::ManualSwitch | K::RelayContact | K::LimitSwitch | K::PressureSwitch, "2") => [0.0, 3.0],
+        (K::PressureSwitch, "p") => [-4.5, 0.0],
+        (K::RelayCoil | K::SolenoidCoil | K::Lamp, "A1") => [0.0, -3.0],
+        (K::RelayCoil | K::SolenoidCoil | K::Lamp, "A2") => [0.0, 3.0],
+        (K::PowerSupply, "+") => [0.0, -3.0],
+        (K::PowerSupply, "0V") => [0.0, 3.0],
         _ => return None,
     };
     Some(v)
@@ -1262,6 +1406,12 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
         K::ShuttleValve | K::TwoPressureValve => [-3.0, -2.0, 3.0, 1.2],
         K::Silencer => [-1.0, 0.0, 1.0, 2.6],
+        K::PowerSupply => [-2.2, -3.0, 2.2, 3.0],
+        K::ManualSwitch | K::LimitSwitch => [-3.9, -3.0, 1.4, 3.0],
+        K::RelayContact => [-1.4, -3.0, 1.4, 3.0],
+        K::PressureSwitch => [-4.5, -3.0, 1.4, 3.0],
+        K::RelayCoil | K::SolenoidCoil => [-1.8, -3.0, 1.8, 3.0],
+        K::Lamp => [-1.4, -3.0, 1.4, 3.0],
     }
 }
 
@@ -1287,7 +1437,7 @@ pub fn port_axis(kind: ComponentKind, port: &str, rotation: Rotation) -> Option<
     let local = match (kind, port) {
         (K::Tee, _) => return None,
         (K::ElectricMotor | K::ThermalEngine | K::FixedPump | K::VariablePump, "shaft") => Axis::Horizontal,
-        (K::CounterbalanceValve, "X") | (K::Valve43, "X" | "Y") => Axis::Horizontal,
+        (K::CounterbalanceValve, "X") | (K::Valve43, "X" | "Y") | (K::PressureSwitch, "p") => Axis::Horizontal,
         (
             K::DoubleActingCylinder
             | K::SingleActingCylinder

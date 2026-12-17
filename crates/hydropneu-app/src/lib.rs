@@ -1452,6 +1452,43 @@ mod tests {
             run.running = false;
             app.curves_open = false;
         }
+        // Montage électrique d'exemple (HYDROPNEU_ELEC=n:t, n = 1 à 4 pour
+        // l'électropneumatique, h pour l'électrohydraulique) : le bouton à
+        // fermeture le plus à gauche est tenu appuyé pendant t secondes.
+        if let Ok(spec) = std::env::var("HYDROPNEU_ELEC") {
+            let (n, t) = spec.split_once(':').unwrap_or(("1", spec.as_str()));
+            let example = match n {
+                "2" => examples::Example::Electropneumatique2,
+                "3" => examples::Example::Electropneumatique3,
+                "4" => examples::Example::Electropneumatique4,
+                "h" => examples::Example::Electrohydraulique1,
+                _ => examples::Example::Electropneumatique1,
+            };
+            app.docs[0] = Document::new(example.build());
+            app.run(Action::SimStart, &ctx);
+            let doc = &mut app.docs[0];
+            if let Some(b) = doc
+                .circuit
+                .components
+                .iter_mut()
+                .filter(|c| {
+                    matches!(
+                        c.params,
+                        Params::ManualSwitch {
+                            normally_open: true,
+                            ..
+                        }
+                    )
+                })
+                .min_by_key(|c| c.pos.x)
+            {
+                b.params.set_cell(0);
+            }
+            let run = doc.run.as_mut().unwrap();
+            run.advance(&mut doc.circuit, t.parse().unwrap_or(1.0)).unwrap();
+            run.running = false;
+            app.curves_open = false;
+        }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
         if std::env::var("HYDROPNEU_FULL").is_ok() {
             app.curves_full = true;

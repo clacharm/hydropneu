@@ -776,7 +776,7 @@ Réglé le 16/12/2026 :
    à 93 mm/s et chambre à -0,9 bar si la valve est ouverte par la charge
    seule) ; vérins à 4 % l'un de l'autre sous 15 et 76 bar, partage 70/30
    suivi ; 414 °/s et 12,6 bar pour 20 N·m, recentrage au relâché.
-   (d) **Électro-hydraulique et électropneumatique** — domaine électrique
+   (d) **fait (17/12/2026)** **Électro-hydraulique et électropneumatique** — domaine électrique
    sur le même schéma : alimentation 24 V (+ et 0 V), boutons et
    interrupteurs (contact NO ou NF), relais (bobine K et contacts qui la
    désignent), fins de course électriques (came sur un vérin, comme un
@@ -787,3 +787,14 @@ Réglé le 16/12/2026 :
    fils colorés selon leur état. Montages : commande directe et indirecte
    d'un vérin par électrovanne, auto-maintien, aller-retour par fins de
    course.
+   Réalisé : réseau de bornes par union des fils (une borne reçoit
+   plusieurs fils), contacts fermés réunis, potentiel + / 0 V / flottant
+   par réseau ; une charge (bobine de relais, bobine Y, voyant) est
+   alimentée quand ses deux bornes sont l'une au + et l'autre au 0 V ;
+   point fixe sur les relais (32 passes au plus) ; un court-circuit
+   n'alimente rien et s'affiche. Le pressostat a un écart de 5 % (0,2 bar
+   au moins). Exemples électropneumatiques 1 à 4 et électrohydraulique 1
+   (4/3 Y1/Y2 centré par ressorts, pressostat B1 à 80 bar et voyant H1).
+   Validé : sortie et rentrée selon l'appui, maintien jusqu'à l'arrêt
+   (l'arrêt l'emporte sur la marche), retour en fin de course sans
+   redémarrage, voyant allumé en butée et tenu au centre tandem.

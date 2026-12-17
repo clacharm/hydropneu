@@ -1,7 +1,10 @@
 //! Circuits d'exemple : les montages du TP1, et les premiers montages
 //! pneumatiques (docs/CADRAGE.md §3.4).
 
-use crate::catalog::{Cam, ComponentKind as K, ControlPreset, Params, ValveCenter, ValvePosition, Workspace};
+use crate::catalog::{
+    Cam, CoilSide, Command, ComponentKind as K, ControlPreset, Controls, Params, Side, ValveCenter, ValvePosition,
+    Workspace,
+};
 use crate::circuit::{Circuit, ComponentId, GridPos, PortRef, Rotation};
 
 fn p(c: ComponentId, port: &str) -> PortRef {
@@ -300,10 +303,15 @@ pub enum Example {
     Pneumatique4,
     Pneumatique5,
     Pneumatique6,
+    Electropneumatique1,
+    Electropneumatique2,
+    Electropneumatique3,
+    Electropneumatique4,
+    Electrohydraulique1,
 }
 
 impl Example {
-    pub const ALL: [Example; 11] = [
+    pub const ALL: [Example; 16] = [
         Example::Montage1,
         Example::Hydraulique2,
         Example::Hydraulique3,
@@ -315,6 +323,11 @@ impl Example {
         Example::Pneumatique4,
         Example::Pneumatique5,
         Example::Pneumatique6,
+        Example::Electropneumatique1,
+        Example::Electropneumatique2,
+        Example::Electropneumatique3,
+        Example::Electropneumatique4,
+        Example::Electrohydraulique1,
     ];
 
     pub fn label(self) -> &'static str {
@@ -330,6 +343,11 @@ impl Example {
             Example::Pneumatique4 => "Pneumatique 4 — cycle continu A+ A− temporisé en fin de course",
             Example::Pneumatique5 => "Pneumatique 5 — séquence A+ B+ A− B−",
             Example::Pneumatique6 => "Pneumatique 6 — séquence A+ B+ B− A−, galets escamotables",
+            Example::Electropneumatique1 => "Électropneumatique 1 — commande directe d'une électrovanne",
+            Example::Electropneumatique2 => "Électropneumatique 2 — commande indirecte par un relais",
+            Example::Electropneumatique3 => "Électropneumatique 3 — marche-arrêt par auto-maintien",
+            Example::Electropneumatique4 => "Électropneumatique 4 — aller-retour par fin de course",
+            Example::Electrohydraulique1 => "Électrohydraulique 1 — 4/3 à deux bobines, pressostat et voyant",
         }
     }
 
@@ -346,6 +364,11 @@ impl Example {
             Example::Pneumatique4 => pneumatique4(),
             Example::Pneumatique5 => pneumatique5(),
             Example::Pneumatique6 => pneumatique6(),
+            Example::Electropneumatique1 => electropneumatique1(),
+            Example::Electropneumatique2 => electropneumatique2(),
+            Example::Electropneumatique3 => electropneumatique3(),
+            Example::Electropneumatique4 => electropneumatique4(),
+            Example::Electrohydraulique1 => electrohydraulique1(),
         }
     }
 }
@@ -617,6 +640,269 @@ pub fn pneumatique6() -> Circuit {
     ] {
         c.connect(x, y, waypoints).expect("pneumatique 6");
     }
+    c
+}
+
+/// Côté d'un distributeur : commande et ressort.
+fn side(command: Command, spring: bool) -> Side {
+    Side { command, spring }
+}
+
+/// Fils d'un schéma électrique.
+fn wires(c: &mut Circuit, links: Vec<(PortRef, PortRef, Vec<GridPos>)>) {
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("fil");
+    }
+}
+
+/// Partie puissance des montages électropneumatiques : l'axe de
+/// [`pneumatique1`] (vitesse réglée à l'échappement), 5/2 à électroaimant
+/// Y1 et rappel par ressort. Rend (vérin, distributeur).
+fn electro_axis(c: &mut Circuit) -> (ComponentId, ComponentId) {
+    c.workspace = Workspace::Pneumatic;
+    let (cylinder, valve) = axis(c, 0);
+    if let Some(ctl) = c.component_mut(valve).and_then(|v| v.params.controls_mut()) {
+        *ctl = Controls {
+            left: side(Command::Solenoid, false),
+            right: side(Command::None, true),
+        };
+    }
+    (cylinder, valve)
+}
+
+/// Alimentation 24 V en (46, -14) : + en (46, -17), 0 V en (46, -11).
+fn supply(c: &mut Circuit) -> ComponentId {
+    c.add(Params::PowerSupply, g(46, -14))
+}
+
+fn button(c: &mut Circuit, at: GridPos, normally_open: bool) -> ComponentId {
+    c.add(
+        Params::ManualSwitch {
+            normally_open,
+            latching: false,
+            actuated: false,
+        },
+        at,
+    )
+}
+
+fn coil(c: &mut Circuit, at: GridPos, valve: ComponentId) -> ComponentId {
+    c.add(
+        Params::SolenoidCoil {
+            valve: Some(valve),
+            side: CoilSide::Left,
+        },
+        at,
+    )
+}
+
+/// Branche du + (rail en y = -30) vers la borne `to` en abscisse x.
+fn plus(g0: ComponentId, to: PortRef, x: i32) -> (PortRef, PortRef, Vec<GridPos>) {
+    (p(g0, "+"), to, vec![g(46, -30), g(x, -30)])
+}
+
+/// Branche de la borne `from` en abscisse x vers le 0 V (rail en y = 2).
+fn zero(g0: ComponentId, from: PortRef, x: i32) -> (PortRef, PortRef, Vec<GridPos>) {
+    (from, p(g0, "0V"), vec![g(x, 2), g(46, 2)])
+}
+
+/// Électropneumatique 1 : le bouton S1 alimente directement la bobine Y1
+/// du distributeur ; relâché, le ressort ramène le distributeur et la tige
+/// rentre.
+pub fn electropneumatique1() -> Circuit {
+    let mut c = Circuit::new("Électropneumatique 1");
+    let (_, valve) = electro_axis(&mut c);
+    let g0 = supply(&mut c);
+    let s1 = button(&mut c, g(56, -18), true);
+    let y1 = coil(&mut c, g(56, -6), valve);
+    wires(
+        &mut c,
+        vec![
+            plus(g0, p(s1, "1"), 56),
+            (p(s1, "2"), p(y1, "A1"), vec![]),
+            zero(g0, p(y1, "A2"), 56),
+        ],
+    );
+    c
+}
+
+/// Électropneumatique 2 : S1 alimente la bobine du relais K1, dont le
+/// contact à fermeture alimente Y1 (commande indirecte : le bouton ne porte
+/// que le courant de la bobine du relais).
+pub fn electropneumatique2() -> Circuit {
+    let mut c = Circuit::new("Électropneumatique 2");
+    let (_, valve) = electro_axis(&mut c);
+    let g0 = supply(&mut c);
+    let s1 = button(&mut c, g(56, -18), true);
+    let k1 = c.add(Params::RelayCoil, g(56, -6));
+    let k1_y = c.add(
+        Params::RelayContact {
+            relay: Some(k1),
+            normally_open: true,
+        },
+        g(66, -18),
+    );
+    let y1 = coil(&mut c, g(66, -6), valve);
+    wires(
+        &mut c,
+        vec![
+            plus(g0, p(s1, "1"), 56),
+            (p(s1, "2"), p(k1, "A1"), vec![]),
+            zero(g0, p(k1, "A2"), 56),
+            plus(g0, p(k1_y, "1"), 66),
+            (p(k1_y, "2"), p(y1, "A1"), vec![]),
+            zero(g0, p(y1, "A2"), 66),
+        ],
+    );
+    c
+}
+
+/// Branche d'auto-maintien : `stop` (contact à ouverture) en tête, puis S1
+/// (marche) en parallèle avec un contact de K1 ; bobine K1 en bas. Le
+/// contact de K1 de la deuxième branche alimente Y1. Rend (S1, K1).
+fn self_holding(c: &mut Circuit, g0: ComponentId, stop: ComponentId, valve: ComponentId) -> (ComponentId, ComponentId) {
+    let s1 = button(c, g(56, -14), true);
+    let k1 = c.add(Params::RelayCoil, g(56, -4));
+    let hold = c.add(
+        Params::RelayContact {
+            relay: Some(k1),
+            normally_open: true,
+        },
+        g(62, -14),
+    );
+    let k1_y = c.add(
+        Params::RelayContact {
+            relay: Some(k1),
+            normally_open: true,
+        },
+        g(72, -14),
+    );
+    let y1 = coil(c, g(72, -4), valve);
+    wires(
+        c,
+        vec![
+            plus(g0, p(stop, "1"), 56),
+            (p(stop, "2"), p(s1, "1"), vec![]),
+            (p(stop, "2"), p(hold, "1"), vec![g(56, -19), g(62, -19)]),
+            (p(s1, "2"), p(k1, "A1"), vec![]),
+            (p(hold, "2"), p(k1, "A1"), vec![g(62, -9), g(56, -9)]),
+            zero(g0, p(k1, "A2"), 56),
+            plus(g0, p(k1_y, "1"), 72),
+            (p(k1_y, "2"), p(y1, "A1"), vec![]),
+            zero(g0, p(y1, "A2"), 72),
+        ],
+    );
+    (s1, k1)
+}
+
+/// Électropneumatique 3 : marche-arrêt. Une impulsion sur S1 (marche)
+/// alimente K1, qui se maintient par son propre contact : la tige sort et
+/// reste sortie. S0 (arrêt, contact à ouverture) coupe le maintien.
+pub fn electropneumatique3() -> Circuit {
+    let mut c = Circuit::new("Électropneumatique 3");
+    let (_, valve) = electro_axis(&mut c);
+    let g0 = supply(&mut c);
+    let s0 = button(&mut c, g(56, -24), false);
+    let (s1, _) = self_holding(&mut c, g0, s0, valve);
+    for (id, tag) in [(s0, "S0"), (s1, "S1")] {
+        if let Some(x) = c.component_mut(id) {
+            x.tag = tag.to_owned();
+        }
+    }
+    c
+}
+
+/// Électropneumatique 4 : aller-retour semi-automatique. L'arrêt est le
+/// fin de course B1 (contact à ouverture), actionné tige sortie (a1) : la
+/// tige sort sur une impulsion de S1 et rentre d'elle-même en fin de
+/// course.
+pub fn electropneumatique4() -> Circuit {
+    let mut c = Circuit::new("Électropneumatique 4");
+    let (cylinder, valve) = electro_axis(&mut c);
+    let g0 = supply(&mut c);
+    let b1 = c.add(
+        Params::LimitSwitch {
+            cam: Some(Cam {
+                cylinder,
+                extended: true,
+                one_way: false,
+            }),
+            normally_open: false,
+        },
+        g(56, -24),
+    );
+    self_holding(&mut c, g0, b1, valve);
+    c
+}
+
+/// Électrohydraulique 1 : le 4/3 du montage 1 (centre tandem) commandé par
+/// deux bobines, centré par ressorts : S1 alimente Y1 (sortie), S2 Y2
+/// (rentrée). Le pressostat B1, piqué sur la chambre côté fond, allume le
+/// voyant H1 au-dessus de 80 bar (tige en butée, pression du limiteur) ;
+/// au centre tandem la chambre reste en pression (serrage tenu) et H1
+/// reste allumé jusqu'à la rentrée.
+pub fn electrohydraulique1() -> Circuit {
+    let mut c = Circuit::new("Électrohydraulique 1");
+    let cylinder = c.add(K::DoubleActingCylinder.default_params(), g(0, -22));
+    let tee = power_unit(&mut c, K::FixedPump.default_params());
+    let valve = valve43(&mut c, tee, ValveCenter::Tandem);
+    if let Some(ctl) = c.component_mut(valve).and_then(|v| v.params.controls_mut()) {
+        *ctl = Controls {
+            left: side(Command::Solenoid, true),
+            right: side(Command::Solenoid, true),
+        };
+    }
+    let tee_cap = c.add(Params::Tee, g(18, -12));
+    let g0 = c.add(Params::PowerSupply, g(76, -14));
+    let b1 = c.add(
+        Params::PressureSwitch {
+            set_pressure_bar: 80.0,
+            normally_open: true,
+        },
+        g(44, -18),
+    );
+    let h1 = c.add(Params::Lamp, g(44, -6));
+    let s1 = button(&mut c, g(56, -18), true);
+    let y1 = c.add(
+        Params::SolenoidCoil {
+            valve: Some(valve),
+            side: CoilSide::Left,
+        },
+        g(56, -6),
+    );
+    let s2 = button(&mut c, g(66, -18), true);
+    let y2 = c.add(
+        Params::SolenoidCoil {
+            valve: Some(valve),
+            side: CoilSide::Right,
+        },
+        g(66, -6),
+    );
+    let links = [
+        (p(valve, "A"), p(tee_cap, "1"), vec![]),
+        (p(tee_cap, "2"), p(cylinder, "cap"), vec![g(18, -15)]),
+        (p(tee_cap, "3"), p(b1, "p"), vec![g(36, -12), g(36, -18)]),
+        (p(valve, "B"), p(cylinder, "rod"), vec![g(22, -29)]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("électrohydraulique 1");
+    }
+    let rail_plus = |to: PortRef, x: i32| (p(g0, "+"), to, vec![g(76, -24), g(x, -24)]);
+    let rail_zero = |from: PortRef, x: i32| (from, p(g0, "0V"), vec![g(x, 0), g(76, 0)]);
+    wires(
+        &mut c,
+        vec![
+            rail_plus(p(b1, "1"), 44),
+            (p(b1, "2"), p(h1, "A1"), vec![]),
+            rail_zero(p(h1, "A2"), 44),
+            rail_plus(p(s1, "1"), 56),
+            (p(s1, "2"), p(y1, "A1"), vec![]),
+            rail_zero(p(y1, "A2"), 56),
+            rail_plus(p(s2, "1"), 66),
+            (p(s2, "2"), p(y2, "A1"), vec![]),
+            rail_zero(p(y2, "A2"), 66),
+        ],
+    );
     c
 }
 

@@ -16,6 +16,7 @@
 //! Le moteur ne dépend d'aucune interface : [`Simulation::advance`] fait
 //! avancer le temps, les accesseurs lisent pressions, débits et positions.
 
+mod elec;
 mod laws;
 mod linalg;
 
@@ -23,11 +24,14 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt;
 
-use crate::catalog::{Command, ComponentKind, Params, PneuCenter, PortDomain, Side, ValveCenter, ValvePosition};
+use crate::catalog::{
+    Cam, CoilSide, Command, ComponentKind, Params, PneuCenter, PortDomain, Side, ValveCenter, ValvePosition,
+};
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 use laws::{restriction_conductance, RHO_ANR, R_AIR};
 
+pub use elec::Potential;
 pub use laws::Laws;
 
 /// Pas de temps minimal (s) avant de déclarer l'échec.
@@ -49,6 +53,10 @@ const PILOT_HYSTERESIS: f64 = 0.5e5;
 /// retombée (Pa).
 const HYD_PILOT: f64 = 5.0e5;
 const HYD_PILOT_HYSTERESIS: f64 = 1.0e5;
+/// Pressostat : retombée sous le seuil, en part du seuil, au moins
+/// PRESSURE_SWITCH_MIN_HYSTERESIS (Pa).
+const PRESSURE_SWITCH_HYSTERESIS: f64 = 0.05;
+const PRESSURE_SWITCH_MIN_HYSTERESIS: f64 = 0.2e5;
 /// Diviseur de débit : cylindrée totale de ses deux éléments (m³/tr).
 const DIVIDER_DISPLACEMENT: f64 = 10.0e-6;
 /// Course de la tige sur laquelle elle appuie sur un galet (m).
@@ -145,6 +153,9 @@ pub struct Simulation {
     /// Empreinte de la topologie (composants et conduites).
     topology: Vec<(ComponentId, ComponentKind)>,
     connections: usize,
+    /// Partie commande électrique : bornes réunies par les fils, et état.
+    wiring: elec::Wiring,
+    elec: elec::State,
 }
 
 struct UnionFind(Vec<usize>);
@@ -321,6 +332,21 @@ fn valve_passages(params: &Params) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// Came actionnée par la tige d'un vérin (galet, fin de course) : à
+/// CAM_TRAVEL de sa fin de course, ou, escamotable, au passage de la tige
+/// qui va vers elle.
+fn cam_actuated(cam: Cam, rods: &[(ComponentId, f64, f64, f64)]) -> bool {
+    rods.iter().any(|&(id, x, v, stroke)| {
+        id == cam.cylinder
+            && match (cam.extended, cam.one_way) {
+                (true, false) => x >= stroke - CAM_TRAVEL,
+                (false, false) => x <= CAM_TRAVEL,
+                (true, true) => x >= stroke - ONE_WAY_TRAVEL && v > ONE_WAY_SPEED,
+                (false, true) => x <= ONE_WAY_TRAVEL && v < -ONE_WAY_SPEED,
+            }
+    })
+}
+
 fn port_index(kind: ComponentKind, id: &str) -> usize {
     kind.ports().iter().position(|p| p.id == id).unwrap_or(usize::MAX)
 }
@@ -491,9 +517,12 @@ impl Simulation {
             port_flow: HashMap::new(),
             topology: circuit.components.iter().map(|c| (c.id, c.kind())).collect(),
             connections: circuit.connections.len(),
+            wiring: elec::Wiring::new(circuit),
+            elec: elec::State::default(),
         };
         sim.refresh(circuit);
         sim.record_flows();
+        sim.update_elec();
         sim
     }
 
@@ -557,19 +586,67 @@ impl Simulation {
         Ok(())
     }
 
-    /// Manœuvre les distributeurs pilotés ou à galet d'après l'état courant :
-    /// la case d'un côté dont le signal est présent (seul), sinon celle du
-    /// ressort, sinon la case gardée (mémoire).
-    fn switch_valves(&mut self) {
-        let p = self.pressures(&self.u);
-        // Tiges : repère, position, vitesse, course.
-        let rods: Vec<(ComponentId, f64, f64, f64)> = self
-            .elements
+    /// Tiges : repère, position, vitesse, course.
+    fn rods(&self) -> Vec<(ComponentId, f64, f64, f64)> {
+        self.elements
             .iter()
             .filter_map(|e| {
                 let m = e.mech?;
                 let stroke = cylinder_geometry(&e.params)?.2;
                 Some((e.id, self.u[m], self.u[m + 1], stroke))
+            })
+            .collect()
+    }
+
+    /// Recalcule la partie commande : capteurs (fins de course, pressostats)
+    /// d'après l'état courant, puis logique des contacts et relais.
+    fn update_elec(&mut self) {
+        let p = self.pressures(&self.u);
+        let rods = self.rods();
+        let mut sensed = std::collections::HashSet::new();
+        for el in &self.elements {
+            let on = match el.params {
+                Params::LimitSwitch { cam: Some(cam), .. } => cam_actuated(cam, &rods),
+                Params::PressureSwitch { set_pressure_bar, .. } => {
+                    let set = set_pressure_bar * 1.0e5;
+                    let hysteresis = (set * PRESSURE_SWITCH_HYSTERESIS).max(PRESSURE_SWITCH_MIN_HYSTERESIS);
+                    let pv = el.nodes.first().filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n]);
+                    pv > if self.elec.sensed.contains(&el.id) {
+                        set - hysteresis
+                    } else {
+                        set
+                    }
+                }
+                _ => false,
+            };
+            if on {
+                sensed.insert(el.id);
+            }
+        }
+        let parts: Vec<(ComponentId, &Params)> = self
+            .elements
+            .iter()
+            .filter(|e| e.params.kind().family() == crate::catalog::Family::Electrical)
+            .map(|e| (e.id, &e.params))
+            .collect();
+        self.elec = elec::solve(&self.wiring, &parts, sensed, &self.elec);
+    }
+
+    /// Manœuvre les distributeurs pilotés, à galet ou à électroaimant d'après
+    /// l'état courant : la case d'un côté dont le signal est présent (seul),
+    /// sinon celle du ressort, sinon la case gardée (mémoire).
+    fn switch_valves(&mut self) {
+        self.update_elec();
+        let p = self.pressures(&self.u);
+        let rods = self.rods();
+        // Bobines alimentées : distributeur et côté manœuvrés.
+        let coils: Vec<(ComponentId, CoilSide)> = self
+            .elements
+            .iter()
+            .filter(|e| self.elec.energized.contains(&e.id))
+            .filter_map(|e| match e.params {
+                Params::SolenoidCoil { valve: Some(v), side } => Some((v, side)),
+                _ => None,
             })
             .collect();
         let air_pilot = self.laws.air.pilot;
@@ -582,13 +659,14 @@ impl Simulation {
             if !el.params.is_automatic() {
                 continue;
             }
-            let (Some(c), Some((left_port, right_port))) = (el.params.controls().copied(), el.params.pilot_ports())
-            else {
+            let Some(c) = el.params.controls().copied() else {
                 continue;
             };
+            let (left_port, right_port) = el.params.pilot_ports().unwrap_or(("", ""));
             let kind = el.params.kind();
             let cam = el.params.cam();
-            let signal = |side: Side, port: &str, was: bool| match side.command {
+            let id = el.id;
+            let signal = |side: Side, port: &str, was: bool, coil: CoilSide| match side.command {
                 Command::Pilot => {
                     let pv = el
                         .nodes
@@ -597,22 +675,12 @@ impl Simulation {
                         .map_or(0.0, |n| p[*n]);
                     pv > if was { pilot - hysteresis } else { pilot }
                 }
-                Command::Roller => cam.is_some_and(|cam| {
-                    rods.iter().any(|&(id, x, v, stroke)| {
-                        id == cam.cylinder
-                            && match (cam.extended, cam.one_way) {
-                                (true, false) => x >= stroke - CAM_TRAVEL,
-                                (false, false) => x <= CAM_TRAVEL,
-                                // Escamotable : seulement au passage vers lui.
-                                (true, true) => x >= stroke - ONE_WAY_TRAVEL && v > ONE_WAY_SPEED,
-                                (false, true) => x <= ONE_WAY_TRAVEL && v < -ONE_WAY_SPEED,
-                            }
-                    })
-                }),
+                Command::Roller => cam.is_some_and(|cam| cam_actuated(cam, &rods)),
+                Command::Solenoid => coils.contains(&(id, coil)),
                 _ => false,
             };
-            let left = signal(c.left, left_port, el.signals[0]);
-            let right = signal(c.right, right_port, el.signals[1]);
+            let left = signal(c.left, left_port, el.signals[0], CoilSide::Left);
+            let right = signal(c.right, right_port, el.signals[1], CoilSide::Right);
             el.signals = [left, right];
             let last = el.params.cell_count().unwrap_or(2) - 1;
             let target = match (left, right) {
@@ -1219,6 +1287,29 @@ impl Simulation {
         })
     }
 
+    /// Potentiel d'une borne électrique.
+    pub fn potential(&self, circuit: &Circuit, port: &PortRef) -> Option<Potential> {
+        let kind = circuit.component(port.component)?.kind();
+        let spec = kind.port(&port.port)?;
+        let n = self.wiring.node(port.component, spec.id)?;
+        self.elec.potential.get(n).copied()
+    }
+
+    /// Bobine (relais, distributeur) ou voyant alimenté.
+    pub fn energized(&self, id: ComponentId) -> bool {
+        self.elec.energized.contains(&id)
+    }
+
+    /// Contact fermé (bouton, contact de relais, capteur).
+    pub fn contact_closed(&self, id: ComponentId) -> bool {
+        self.elec.closed.contains(&id)
+    }
+
+    /// Le + touche directement le 0 V : court-circuit, rien n'est alimenté.
+    pub fn short_circuit(&self) -> bool {
+        self.elec.short
+    }
+
     /// Vérin rotatif : angle (°) et vitesse angulaire (°/s).
     pub fn rotation(&self, id: ComponentId) -> Option<(f64, f64)> {
         let el = self.elements.iter().find(|e| e.id == id)?;
@@ -1276,5 +1367,7 @@ impl Simulation {
 
 #[cfg(test)]
 mod air_tests;
+#[cfg(test)]
+mod elec_tests;
 #[cfg(test)]
 mod tests;

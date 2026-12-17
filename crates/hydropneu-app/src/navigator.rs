@@ -339,7 +339,41 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             Some(s) => format!("Mesure l'arbre de {} ({})", s.tag, s.kind().label().to_lowercase()),
             None => "Aucun arbre mesuré : le choisir ci-dessous".to_owned(),
         }],
-        Params::PneuValve32 { .. } | Params::PneuValve52 { .. } => c
+        Params::RelayContact { relay, normally_open } => vec![match relay.and_then(|k| circuit.component(k)) {
+            Some(k) => format!(
+                "Contact {} de {} : {} quand sa bobine est alimentée",
+                if normally_open {
+                    "à fermeture (NO)"
+                } else {
+                    "à ouverture (NF)"
+                },
+                k.tag,
+                if normally_open { "se ferme" } else { "s'ouvre" }
+            ),
+            None => "Aucun relais : choisir sa bobine ci-dessous".to_owned(),
+        }],
+        Params::SolenoidCoil { valve, side } => vec![match valve.and_then(|v| circuit.component(v)) {
+            Some(v) => format!(
+                "Alimentée, amène la case de {} de {}",
+                if side == hydropneu_core::CoilSide::Left {
+                    "gauche"
+                } else {
+                    "droite"
+                },
+                v.tag
+            ),
+            None => "Aucun distributeur : le choisir ci-dessous".to_owned(),
+        }],
+        Params::PressureSwitch {
+            set_pressure_bar,
+            normally_open,
+        } => vec![format!(
+            "Contact {} au-dessus de {} bar, retombe à {} bar",
+            if normally_open { "fermé" } else { "ouvert" },
+            fr(set_pressure_bar, 1),
+            fr(set_pressure_bar - (set_pressure_bar * 0.05).max(0.2), 1)
+        )],
+        Params::PneuValve32 { .. } | Params::PneuValve52 { .. } | Params::LimitSwitch { .. } => c
             .params
             .cam()
             .map(|cam| {
@@ -349,7 +383,12 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
                 } else {
                     "tige rentrée (a0)"
                 };
-                let kind = if cam.one_way { "Galet escamotable" } else { "Galet" };
+                let kind = match (c.kind(), cam.one_way) {
+                    (ComponentKind::LimitSwitch, false) => "Fin de course",
+                    (ComponentKind::LimitSwitch, true) => "Fin de course escamotable",
+                    (_, true) => "Galet escamotable",
+                    _ => "Galet",
+                };
                 vec![format!("{kind} actionné par {tag}, {end}")]
             })
             .unwrap_or_default(),
@@ -441,8 +480,35 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         .map(|c| (c.id, c.tag.clone()))
         .collect();
     let shafts = shafts(&doc.circuit);
+    let relays: Vec<(ComponentId, String)> = doc
+        .circuit
+        .components
+        .iter()
+        .filter(|c| c.kind() == ComponentKind::RelayCoil)
+        .map(|c| (c.id, c.tag.clone()))
+        .collect();
+    let valves: Vec<(ComponentId, String)> = doc
+        .circuit
+        .components
+        .iter()
+        .filter(|c| c.params.controls().is_some())
+        .map(|c| (c.id, format!("{} — {}", c.tag, c.kind().label())))
+        .collect();
+    // Bobine affectée à un distributeur : sa commande de ce côté devient un
+    // électroaimant.
+    let mut coil_on: Option<(ComponentId, hydropneu_core::CoilSide)> = None;
     if let Some(comp) = doc.circuit.component_mut(id) {
         valve_ui(ui, pal, &mut comp.params, &cylinders, &mut edited, &mut changed);
+        elec_ui(
+            ui,
+            pal,
+            &mut comp.params,
+            &relays,
+            &valves,
+            &mut edited,
+            &mut changed,
+            &mut coil_on,
+        );
         if let Params::Tachometer { shaft } = &mut comp.params {
             section(ui, pal, "Arbre mesuré");
             let name = |s: Option<ComponentId>| {
@@ -505,6 +571,16 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             edited |= ui.checkbox(cushioned, "Amortisseurs de fin de course").changed();
         }
     }
+    if let Some((valve, side)) = coil_on {
+        if let Some(c) = doc.circuit.component_mut(valve).and_then(|v| v.params.controls_mut()) {
+            let s = if side == hydropneu_core::CoilSide::Left {
+                &mut c.left
+            } else {
+                &mut c.right
+            };
+            s.command = Command::Solenoid;
+        }
+    }
     if started || edited {
         doc.checkpoint_from(before);
     }
@@ -531,6 +607,96 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         }
     });
     action
+}
+
+/// Partie électrique : contact NO ou NF, relais d'un contact, distributeur
+/// et côté d'une bobine, bouton ou interrupteur.
+#[allow(clippy::too_many_arguments)]
+fn elec_ui(
+    ui: &mut Ui,
+    pal: &Palette,
+    params: &mut Params,
+    relays: &[(ComponentId, String)],
+    valves: &[(ComponentId, String)],
+    edited: &mut bool,
+    moved: &mut bool,
+    coil_on: &mut Option<(ComponentId, hydropneu_core::CoilSide)>,
+) {
+    let pick =
+        |ui: &mut Ui, salt: &str, current: &mut Option<ComponentId>, list: &[(ComponentId, String)], none: &str| {
+            let name = current
+                .and_then(|id| list.iter().find(|x| x.0 == id))
+                .map_or(none.to_owned(), |x| x.1.clone());
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(salt)
+                .width(200.0)
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    changed |= ui.selectable_value(current, None, none).changed();
+                    for (id, label) in list {
+                        changed |= ui.selectable_value(current, Some(*id), label).changed();
+                    }
+                });
+            changed
+        };
+    let contact_kind = |ui: &mut Ui, normally_open: &mut bool| {
+        ui.radio_value(normally_open, true, "à fermeture (NO) : ouvert au repos")
+            .changed()
+            | ui.radio_value(normally_open, false, "à ouverture (NF) : fermé au repos")
+                .changed()
+    };
+    match params {
+        Params::ManualSwitch {
+            normally_open,
+            latching,
+            actuated,
+        } => {
+            section(ui, pal, "Contact");
+            *edited |= contact_kind(ui, normally_open);
+            *edited |= ui
+                .checkbox(latching, "interrupteur (reste où on le met)")
+                .on_hover_text("Sinon bouton-poussoir : revient au repos quand on le lâche")
+                .changed();
+            if *latching {
+                *moved |= ui.checkbox(actuated, "actionné").changed();
+            }
+            ui.label(dim(
+                pal,
+                "En simulation : cliquer le symbole (appui maintenu pour un bouton-poussoir).",
+            ));
+        }
+        Params::RelayContact { relay, normally_open } => {
+            section(ui, pal, "Relais");
+            *edited |= pick(ui, "hp_contact_relais", relay, relays, "aucun relais");
+            if relays.is_empty() {
+                ui.label(dim(pal, "Poser d'abord une bobine de relais (K)."));
+            }
+            section(ui, pal, "Contact");
+            *edited |= contact_kind(ui, normally_open);
+        }
+        Params::LimitSwitch { normally_open, .. } | Params::PressureSwitch { normally_open, .. } => {
+            section(ui, pal, "Contact");
+            *edited |= contact_kind(ui, normally_open);
+        }
+        Params::SolenoidCoil { valve, side } => {
+            section(ui, pal, "Distributeur manœuvré");
+            let mut assigned = pick(ui, "hp_bobine_distributeur", valve, valves, "aucun distributeur");
+            ui.add_enabled_ui(valve.is_some(), |ui| {
+                use hydropneu_core::CoilSide;
+                assigned |= ui
+                    .radio_value(side, CoilSide::Left, "côté gauche (amène la case de gauche)")
+                    .changed();
+                assigned |= ui
+                    .radio_value(side, CoilSide::Right, "côté droit (amène la case de droite)")
+                    .changed();
+            });
+            if assigned {
+                *edited = true;
+                *coil_on = valve.map(|v| (v, *side));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Extrémité d'une conduite : « P1 · refoulement ».
@@ -781,9 +947,10 @@ fn valve_ui(
             .color(pal.text_dim),
         );
     }
-    let roller = params
-        .controls()
-        .is_some_and(|c| c.left.command == Command::Roller || c.right.command == Command::Roller);
+    let roller = params.kind() == ComponentKind::LimitSwitch
+        || params
+            .controls()
+            .is_some_and(|c| c.left.command == Command::Roller || c.right.command == Command::Roller);
     if let (true, Some(cam)) = (roller, params.cam_mut()) {
         section(ui, pal, "Galet (capteur de fin de course)");
         let name = |id: Option<ComponentId>| {

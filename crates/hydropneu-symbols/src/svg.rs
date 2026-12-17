@@ -104,7 +104,7 @@ fn tone(fill: Paint) -> Tone {
     match fill {
         Paint::Ink => Tone::Ink,
         Paint::Background => Tone::Paper,
-        Paint::AccentSoft => Tone::Highlight,
+        Paint::AccentSoft | Paint::Lit => Tone::Highlight,
     }
 }
 
@@ -207,7 +207,7 @@ pub fn circuit_drawing(circuit: &Circuit) -> Drawing {
             let [_, y0, x1, _] = world_bounds(c);
             items.push(Item::Text {
                 pos: to_px([x1 + 0.6, y0]),
-                text: c.tag.clone(),
+                text: crate::shown_tag(circuit, c),
                 size: 11.0,
                 anchor: Anchor::TopLeft,
             });
