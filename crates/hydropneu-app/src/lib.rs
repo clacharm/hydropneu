@@ -41,7 +41,7 @@ pub enum Action {
     ToggleTheme,
     Check,
     NewDocument,
-    OpenExample,
+    OpenExample(examples::Example),
     Open,
     Save,
     SaveAs,
@@ -569,7 +569,7 @@ impl HydroPneuApp {
         if !run.running {
             return;
         }
-        if let Err(e) = run.tick(&doc.circuit, frame_s) {
+        if let Err(e) = run.tick(&mut doc.circuit, frame_s) {
             doc.stop_run();
             self.status = format!("Simulation arrêtée : {e}");
             return;
@@ -611,7 +611,7 @@ impl HydroPneuApp {
                 }
                 if let Some(run) = doc.run.as_mut() {
                     run.running = false;
-                    if let Err(e) = run.advance(&doc.circuit, simulation::STEP_S) {
+                    if let Err(e) = run.advance(&mut doc.circuit, simulation::STEP_S) {
                         doc.stop_run();
                         self.status = format!("Simulation arrêtée : {e}");
                     }
@@ -701,10 +701,11 @@ impl HydroPneuApp {
                 self.status = "Nouveau montage : insérer des composants depuis le ruban.".to_owned();
                 return;
             }
-            Action::OpenExample => {
-                self.docs.push(Document::new(examples::montage1()));
+            Action::OpenExample(e) => {
+                self.docs.push(Document::new(e.build()));
                 self.active = self.docs.len() - 1;
-                self.status = "Exemple ouvert : montage 1 du TP.".to_owned();
+                self.tab = RibbonTab::Schema;
+                self.status = format!("Exemple ouvert : {}.", e.label());
                 return;
             }
             Action::Open => {
@@ -823,7 +824,7 @@ impl HydroPneuApp {
             },
             Action::ToggleTheme
             | Action::NewDocument
-            | Action::OpenExample
+            | Action::OpenExample(_)
             | Action::Open
             | Action::Save
             | Action::SaveAs
@@ -861,9 +862,19 @@ impl HydroPneuApp {
                     ui.close();
                 }
                 let has_doc = !self.docs.is_empty();
+                if ui.add(egui::Button::new("Ouvrir…").shortcut_text("Ctrl O")).clicked() {
+                    actions.push(Action::Open);
+                    ui.close();
+                }
+                ui.menu_button("Ouvrir un exemple", |ui| {
+                    for e in examples::Example::ALL {
+                        if ui.button(e.label()).clicked() {
+                            actions.push(Action::OpenExample(e));
+                            ui.close();
+                        }
+                    }
+                });
                 for (label, shortcut, action, enabled) in [
-                    ("Ouvrir…", "Ctrl O", Action::Open, true),
-                    ("Ouvrir l'exemple : montage 1", "", Action::OpenExample, true),
                     ("Enregistrer", "Ctrl S", Action::Save, has_doc),
                     ("Enregistrer sous…", "Maj Ctrl S", Action::SaveAs, has_doc),
                 ] {
@@ -1162,7 +1173,7 @@ mod tests {
             *position = ValvePosition::Left;
         }
         let run = doc.run.as_mut().unwrap();
-        run.advance(&doc.circuit, seconds).unwrap();
+        run.advance(&mut doc.circuit, seconds).unwrap();
         app
     }
 
@@ -1308,24 +1319,40 @@ mod tests {
         app.docs[0].run.as_mut().unwrap().running = false;
         app.tab = RibbonTab::Measures;
         app.curves_open = true;
-        // Montage pneumatique d'exemple : 0,5 s de mise en pression, puis
-        // HYDROPNEU_PNEU secondes après l'appui sur le bouton du 5/2.
-        if let Ok(t) = std::env::var("HYDROPNEU_PNEU") {
-            app.docs[0] = Document::new(examples::pneumatique1());
+        // Montage pneumatique d'exemple n (HYDROPNEU_PNEU=n:t) : 0,5 s de mise
+        // en pression, puis t secondes après l'appui sur les boutons.
+        if let Ok(spec) = std::env::var("HYDROPNEU_PNEU") {
+            let (n, t) = spec.split_once(':').unwrap_or(("1", spec.as_str()));
+            let example = match n {
+                "2" => examples::Example::Pneumatique2,
+                "3" => examples::Example::Pneumatique3,
+                _ => examples::Example::Pneumatique1,
+            };
+            app.docs[0] = Document::new(example.build());
             app.run(Action::SimStart, &ctx);
             let doc = &mut app.docs[0];
             let run = doc.run.as_mut().unwrap();
-            run.advance(&doc.circuit, 0.5).unwrap();
-            if let Some(v) = doc
+            run.advance(&mut doc.circuit, 0.5).unwrap();
+            for c in &mut doc.circuit.components {
+                let button = c
+                    .params
+                    .controls()
+                    .is_some_and(|k| k.left.command == hydropneu_core::Command::PushButton)
+                    && c.params.cam().is_none();
+                if button {
+                    c.params.set_cell(0);
+                }
+            }
+            run.advance(&mut doc.circuit, t.parse().unwrap_or(0.2)).unwrap();
+            run.running = false;
+            // Propriétés d'un capteur à galet sélectionné, s'il y en a un.
+            doc.selection = doc
                 .circuit
                 .components
-                .iter_mut()
-                .find(|c| c.kind() == ComponentKind::PneuValve52)
-            {
-                v.params.set_cell(0);
-            }
-            run.advance(&doc.circuit, t.parse().unwrap_or(0.2)).unwrap();
-            run.running = false;
+                .iter()
+                .find(|c| c.params.cam().is_some())
+                .map(|c| c.id);
+            app.curves_open = false;
         }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
         if std::env::var("HYDROPNEU_FULL").is_ok() {

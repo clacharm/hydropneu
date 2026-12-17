@@ -1,7 +1,7 @@
 //! Circuits d'exemple : les montages du TP1, et les premiers montages
 //! pneumatiques (docs/CADRAGE.md §3.4).
 
-use crate::catalog::{ComponentKind as K, Workspace};
+use crate::catalog::{Cam, ComponentKind as K, ControlPreset, Params, Workspace};
 use crate::circuit::{Circuit, ComponentId, GridPos, PortRef, Rotation};
 
 fn p(c: ComponentId, port: &str) -> PortRef {
@@ -78,6 +78,141 @@ pub fn pneumatique1() -> Circuit {
     c
 }
 
+/// Montages d'exemple proposés dans le menu Fichier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Example {
+    Montage1,
+    Pneumatique1,
+    Pneumatique2,
+    Pneumatique3,
+}
+
+impl Example {
+    pub const ALL: [Example; 4] = [
+        Example::Montage1,
+        Example::Pneumatique1,
+        Example::Pneumatique2,
+        Example::Pneumatique3,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Example::Montage1 => "Hydraulique — montage 1 du TP (vérin double effet, 4/3)",
+            Example::Pneumatique1 => "Pneumatique 1 — commande directe, vitesse réglée à l'échappement",
+            Example::Pneumatique2 => "Pneumatique 2 — commande bimanuelle (cellule ET)",
+            Example::Pneumatique3 => "Pneumatique 3 — aller-retour semi-automatique A+ A−",
+        }
+    }
+
+    pub fn build(self) -> Circuit {
+        match self {
+            Example::Montage1 => montage1(),
+            Example::Pneumatique1 => pneumatique1(),
+            Example::Pneumatique2 => pneumatique2(),
+            Example::Pneumatique3 => pneumatique3(),
+        }
+    }
+}
+
+/// Source d'air à 6 bar sous l'orifice 1 d'un distributeur 3/2 posé en `at`
+/// (chaque distributeur a la sienne, comme sur les schémas usuels).
+fn source_under(c: &mut Circuit, valve: ComponentId, at: GridPos, valve_port_x: i32) {
+    let source = c.add(
+        Params::AirSource { pressure_bar: 6.0 },
+        g(at.x + valve_port_x, at.y + 8),
+    );
+    c.connect(p(source, "out"), p(valve, "1"), vec![])
+        .expect("source sous le distributeur");
+}
+
+/// Distributeur 3/2 normalement fermé posé en `at`, avec sa source.
+fn valve32(c: &mut Circuit, at: GridPos, preset: ControlPreset, cam: Option<Cam>) -> ComponentId {
+    let id = c.add(
+        Params::PneuValve32 {
+            normally_open: false,
+            actuated: false,
+            controls: preset.controls(false),
+            cam,
+        },
+        at,
+    );
+    source_under(c, id, at, 1);
+    id
+}
+
+/// Vérin A, réducteurs de débit, distributeur 5/2 et cellule ET communs aux
+/// montages pneumatiques 2 et 3 (disposition de [`pneumatique1`]) : la sortie
+/// de la cellule pilote l'orifice 14.
+fn cylinder_and_and_cell(c: &mut Circuit, preset: ControlPreset) -> (ComponentId, ComponentId, ComponentId) {
+    c.workspace = Workspace::Pneumatic;
+    let cylinder = c.add(K::PneuDoubleActingCylinder.default_params(), g(0, -22));
+    let restrictor_cap = c.add(K::PneuFlowRestrictor.default_params(), g(12, -9));
+    let restrictor_rod = c.add(K::PneuFlowRestrictor.default_params(), g(32, -20));
+    let valve = c.add(
+        Params::PneuValve52 {
+            actuated: false,
+            controls: preset.controls(false),
+            cam: None,
+        },
+        g(20, 0),
+    );
+    let source = c.add(Params::AirSource { pressure_bar: 6.0 }, g(23, 9));
+    let and = c.add(K::TwoPressureValve.default_params(), g(4, 12));
+    let links = [
+        (p(cylinder, "cap"), p(restrictor_cap, "in"), vec![g(12, -15)]),
+        (p(restrictor_cap, "out"), p(valve, "4"), vec![]),
+        (p(cylinder, "rod"), p(restrictor_rod, "in"), vec![g(32, -29)]),
+        (p(restrictor_rod, "out"), p(valve, "2"), vec![]),
+        (p(source, "out"), p(valve, "1"), vec![]),
+        (p(and, "out"), p(valve, "14"), vec![]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("vérin et distributeur");
+    }
+    (cylinder, valve, and)
+}
+
+/// Pneumatique 2 : commande bimanuelle. Le vérin ne sort que si les deux
+/// boutons sont enfoncés (cellule ET) ; il rentre dès qu'on en lâche un.
+pub fn pneumatique2() -> Circuit {
+    let mut c = Circuit::new("Pneumatique 2");
+    let (_, _, and) = cylinder_and_and_cell(&mut c, ControlPreset::PilotSpring);
+    let left = valve32(&mut c, g(-12, 24), ControlPreset::PushButtonSpring, None);
+    let right = valve32(&mut c, g(16, 24), ControlPreset::PushButtonSpring, None);
+    c.connect(p(left, "2"), p(and, "a"), vec![]).expect("bouton gauche");
+    c.connect(p(right, "2"), p(and, "b"), vec![]).expect("bouton droit");
+    c
+}
+
+/// Pneumatique 3 : aller-retour semi-automatique A+ A−. Un appui sur m,
+/// tige rentrée (a0), fait sortir la tige ; en fin de course a1 la fait
+/// rentrer. Bouton maintenu : le cycle recommence.
+pub fn pneumatique3() -> Circuit {
+    let mut c = Circuit::new("Pneumatique 3");
+    let (cylinder, valve, and) = cylinder_and_and_cell(&mut c, ControlPreset::DoublePilot);
+    let start = valve32(&mut c, g(-12, 24), ControlPreset::PushButtonSpring, None);
+    let cam = |extended| Some(Cam { cylinder, extended });
+    let a0 = valve32(&mut c, g(16, 24), ControlPreset::PushButtonSpring, cam(false));
+    let a1 = valve32(&mut c, g(44, 12), ControlPreset::PushButtonSpring, cam(true));
+    for v in [a0, a1] {
+        if let Some(ctl) = c.component_mut(v).and_then(|x| x.params.controls_mut()) {
+            ctl.left.command = crate::catalog::Command::Roller;
+        }
+    }
+    for (a, b) in [
+        (p(start, "2"), p(and, "a")),
+        (p(a0, "2"), p(and, "b")),
+        (p(a1, "2"), p(valve, "12")),
+    ] {
+        c.connect(a, b, vec![]).expect("capteurs");
+    }
+    // Tige rentrée au départ : a0 est actionné.
+    if let Some(x) = c.component_mut(a0) {
+        x.params.set_cell(0);
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +223,17 @@ mod tests {
         assert_eq!(c.components.len(), 10);
         assert_eq!(c.connections.len(), 10);
         assert!(c.issues().is_empty(), "{:?}", c.issues());
+    }
+
+    #[test]
+    fn every_example_is_complete() {
+        for e in Example::ALL {
+            let c = e.build();
+            assert!(c.issues().is_empty(), "{e:?} : {:?}", c.issues());
+            assert!(e.label().contains(' '));
+        }
+        let c = pneumatique3();
+        assert_eq!(c.components.iter().filter(|x| x.params.cam().is_some()).count(), 2);
     }
 
     #[test]

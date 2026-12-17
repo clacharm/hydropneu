@@ -66,7 +66,7 @@ impl Run {
 
     /// Avance d'une image de durée `frame_s` (temps réel) si la simulation
     /// est en marche.
-    pub fn tick(&mut self, circuit: &Circuit, frame_s: f64) -> Result<(), SimError> {
+    pub fn tick(&mut self, circuit: &mut Circuit, frame_s: f64) -> Result<(), SimError> {
         if !self.running {
             return Ok(());
         }
@@ -75,12 +75,19 @@ impl Run {
 
     /// Avance de `dt` secondes simulées en relevant les mesures à chaque
     /// période d'échantillonnage (indépendant de la cadence d'affichage).
-    pub fn advance(&mut self, circuit: &Circuit, dt: f64) -> Result<(), SimError> {
+    /// Les distributeurs manœuvrés par le calcul (pilotage, galet) sont
+    /// recopiés dans le montage à chaque période.
+    pub fn advance(&mut self, circuit: &mut Circuit, dt: f64) -> Result<(), SimError> {
         let end = self.engine.time() + dt;
         while self.engine.time() < end - 1.0e-9 {
             let next = self.recording.next_sample();
             let t = self.engine.time();
             self.engine.advance(circuit, (next - t).min(end - t).max(1.0e-9))?;
+            for (id, cell) in self.engine.valve_cells() {
+                if let Some(c) = circuit.component_mut(id) {
+                    c.params.set_cell(cell);
+                }
+            }
             if self.engine.time() >= next - 1.0e-9 {
                 self.recording.sample(circuit, &self.engine);
             }
@@ -227,20 +234,20 @@ mod tests {
 
     #[test]
     fn runs_only_when_started() {
-        let c = montage1();
+        let mut c = montage1();
         let mut run = Run::new(&c, 1.0);
-        run.tick(&c, 0.05).unwrap();
+        run.tick(&mut c, 0.05).unwrap();
         assert!((run.time() - 0.05).abs() < 1e-9);
         run.running = false;
-        run.tick(&c, 0.05).unwrap();
+        run.tick(&mut c, 0.05).unwrap();
         assert!((run.time() - 0.05).abs() < 1e-9);
     }
 
     #[test]
     fn a_slow_frame_does_not_block() {
-        let c = montage1();
+        let mut c = montage1();
         let mut run = Run::new(&c, 10.0);
-        run.tick(&c, 2.0).unwrap();
+        run.tick(&mut c, 2.0).unwrap();
         assert!((run.time() - MAX_FRAME_S).abs() < 1e-9);
         // Un échantillon par milliseconde, quelle que soit la durée de l'image.
         let expected = (MAX_FRAME_S / crate::recording::PERIOD_S).round() as usize + 1;

@@ -82,6 +82,8 @@ pub struct AirSettings {
     pub viscous_friction_ns_m: f64,
     /// Frottement sec d'un vérin (N).
     pub dry_friction_n: f64,
+    /// Pression de pilotage qui fait basculer un distributeur (bar).
+    pub pilot_pressure_bar: f64,
 }
 
 impl Default for AirSettings {
@@ -99,6 +101,7 @@ impl Default for AirSettings {
             piston_mass_kg: 0.3,
             viscous_friction_ns_m: 20.0,
             dry_friction_n: 10.0,
+            pilot_pressure_bar: 2.0,
         }
     }
 }
@@ -198,6 +201,13 @@ impl Settings {
                             &mut a.regulator_band_bar,
                             0.01,
                             2.0,
+                        ),
+                        f(
+                            "Pression de pilotage d'un distributeur",
+                            "bar",
+                            &mut a.pilot_pressure_bar,
+                            0.5,
+                            6.0,
                         ),
                     ],
                 },

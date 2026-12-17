@@ -696,7 +696,19 @@ Réglé le 16/12/2026 :
    4 bar (C ρ₀ r T / A, sans la pression), fond à la pression du FRL en
    fin de course, charge de 30 kg levée à 4 bar et pas à 3,5 bar, tables de
    vérité OU / ET. Paramètres du calcul propres à l'espace de travail ;
-   couleurs des conduites sur la pression du réseau ; (b) moteur : nœuds
-   pneumatiques, orifices ISO 6358, vérins, tests de validation ;
-   (c) pilotage, galets, cellules ET/OU, montages d'exemple ; (d) aide et
-   compte rendu.
+   couleurs des conduites sur la pression du réseau ;
+   (c) **fait (17/12/2026)** — distributeurs automatiques : un pilotage
+   bascule au-dessus de 2 bar (réglable) et retombe 0,5 bar plus bas ; un
+   galet est actionné par la tige d'un vérin choisi dans les propriétés, à
+   2 mm de la fin de course (a1) ou du fond (a0). Un seul signal : sa case ;
+   aucun : la case du ressort, sinon la position gardée (bistable). Le
+   calcul manœuvre ces distributeurs et l'application recopie leur case à
+   chaque milliseconde (animation, courbes). Menu Fichier → « Ouvrir un
+   exemple » : montage 1 hydraulique, pneumatique 1 (commande directe,
+   vitesse réglée), 2 (bimanuelle, cellule ET), 3 (aller-retour
+   semi-automatique A+ A−, capteurs a0 et a1 à galet). Validé : la
+   bimanuelle ne sort qu'avec les deux boutons et rentre dès qu'on en
+   lâche un ; une impulsion sur m donne un seul aller-retour, le bouton
+   maintenu des cycles successifs. Repère d'un distributeur décalé du
+   corps qui glisse ;
+   (d) aide et compte rendu.

@@ -199,3 +199,72 @@ fn a_service_unit_holds_its_pressure() {
     assert!(within(out, 6.0, 1.0), "{out} bar");
     let _ = conductance(1.0);
 }
+
+/// Distributeurs 3/2 à bouton-poussoir d'un montage, de gauche à droite.
+fn push_buttons(c: &Circuit) -> Vec<ComponentId> {
+    let mut v: Vec<&crate::circuit::Component> = c
+        .components
+        .iter()
+        .filter(|x| x.kind() == K::PneuValve32 && x.params.cam().is_none())
+        .collect();
+    v.sort_by_key(|x| x.pos.x);
+    v.into_iter().map(|x| x.id).collect()
+}
+
+/// Avance de `seconds` en recopiant les distributeurs automatiques dans le
+/// montage, comme l'application ; rend les positions de tige relevées.
+fn run(sim: &mut Simulation, c: &mut Circuit, cylinder: ComponentId, seconds: f64) -> Vec<f64> {
+    let mut x = Vec::new();
+    for _ in 0..(seconds * 1000.0).round() as usize {
+        sim.advance(c, 0.001).unwrap();
+        for (id, cell) in sim.valve_cells().collect::<Vec<_>>() {
+            if let Some(v) = c.component_mut(id) {
+                v.params.set_cell(cell);
+            }
+        }
+        x.push(sim.rod(cylinder).unwrap().position_mm);
+    }
+    x
+}
+
+#[test]
+fn two_hand_control_needs_both_buttons() {
+    let mut c = crate::examples::pneumatique2();
+    let cylinder = find(&c, K::PneuDoubleActingCylinder);
+    let [left, right] = push_buttons(&c)[..] else {
+        panic!("deux boutons")
+    };
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, cylinder, 0.3);
+    set_actuated(&mut c, left, true);
+    let x = run(&mut sim, &mut c, cylinder, 1.0);
+    assert!(x.last().unwrap() < &0.5, "un seul bouton : la tige reste rentrée");
+    set_actuated(&mut c, right, true);
+    let x = run(&mut sim, &mut c, cylinder, 1.0);
+    assert!(x.last().unwrap() > &99.5, "deux boutons : la tige sort");
+    set_actuated(&mut c, left, false);
+    let x = run(&mut sim, &mut c, cylinder, 1.0);
+    assert!(x.last().unwrap() < &0.5, "un bouton lâché : la tige rentre");
+}
+
+#[test]
+fn semi_automatic_back_and_forth() {
+    let mut c = crate::examples::pneumatique3();
+    let cylinder = find(&c, K::PneuDoubleActingCylinder);
+    let start = push_buttons(&c)[0];
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, cylinder, 0.3);
+    // Une impulsion sur m : un aller-retour, puis la tige reste rentrée.
+    set_actuated(&mut c, start, true);
+    run(&mut sim, &mut c, cylinder, 0.1);
+    set_actuated(&mut c, start, false);
+    let x = run(&mut sim, &mut c, cylinder, 2.0);
+    let top = x.iter().cloned().fold(0.0, f64::max);
+    assert!(top > 99.5, "la tige va en fin de course ({top} mm)");
+    assert!(x.last().unwrap() < &0.5, "puis revient et s'arrête");
+    // Bouton maintenu : le cycle recommence tant qu'on appuie.
+    set_actuated(&mut c, start, true);
+    let x = run(&mut sim, &mut c, cylinder, 3.0);
+    let outs = x.windows(2).filter(|w| w[0] < 99.0 && w[1] >= 99.0).count();
+    assert!(outs >= 3, "{outs} sorties en 3 s");
+}

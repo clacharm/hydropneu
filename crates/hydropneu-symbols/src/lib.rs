@@ -555,11 +555,14 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             normally_open,
             actuated,
             controls: c,
+            ..
         } => {
             valve32_cells(*normally_open, *actuated, &mut out);
             air_controls(c, &mut out);
         }
-        Params::PneuValve52 { actuated, controls: c } => {
+        Params::PneuValve52 {
+            actuated, controls: c, ..
+        } => {
             out.push(cell(-6.0, *actuated));
             out.push(cell(0.0, !*actuated));
             // Case de repos (droite) : 1→2, 4→5, 3 obturé. Orifices : 4 (1, -2),
@@ -1100,6 +1103,17 @@ pub fn world_bounds(c: &Component) -> [f32; 4] {
     [x0 + px, y0 + py, x1 + px, y1 + py]
 }
 
+/// Point d'ancrage du repère (en haut à droite du symbole), en coordonnées
+/// du schéma : le corps d'un distributeur décalé de `shift` l'écarte.
+pub fn tag_anchor(c: &Component, shift: f32) -> V {
+    let [x0, y0, x1, y1] = bounds(c.kind());
+    let (x0, x1) = (x0 + shift.min(0.0), x1 + shift.max(0.0));
+    let corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|v| rotate(mirror(v, c.mirrored), c.rotation));
+    let right = corners.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+    let top = corners.iter().map(|v| v[1]).fold(f32::MAX, f32::min);
+    [right + c.pos.x as f32 + 0.6, top + c.pos.y as f32]
+}
+
 /// Position d'un orifice en coordonnées du schéma.
 pub fn port_world(c: &Component, port: &str) -> Option<V> {
     Some(to_world(c, port_offset(c.kind(), port)?))
@@ -1396,6 +1410,24 @@ mod tests {
             }
         }
         assert_eq!(valve_shift(&K::FixedPump.default_params()), 0.0);
+    }
+
+    #[test]
+    fn the_tag_moves_away_from_a_sliding_body() {
+        let mut c = Component {
+            id: hydropneu_core::ComponentId(1),
+            tag: "DIS1".into(),
+            pos: hydropneu_core::GridPos { x: 10, y: 4 },
+            rotation: Rotation::R0,
+            mirrored: false,
+            params: ComponentKind::PneuValve52.default_params(),
+        };
+        let [_, y0, x1, _] = world_bounds(&c);
+        assert_eq!(tag_anchor(&c, 0.0), [x1 + 0.6, y0]);
+        assert_eq!(tag_anchor(&c, 6.0), [x1 + 6.6, y0]);
+        assert_eq!(tag_anchor(&c, -6.0), [x1 + 0.6, y0]);
+        c.rotation = Rotation::R180;
+        assert!(tag_anchor(&c, -6.0)[0] > tag_anchor(&c, 0.0)[0]);
     }
 
     #[test]

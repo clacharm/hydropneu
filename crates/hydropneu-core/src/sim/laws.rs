@@ -75,6 +75,8 @@ pub struct AirLaws {
     pub piston_mass: f64,
     pub viscous_friction: f64,
     pub dry_friction: f64,
+    /// Pression de pilotage (Pa) ; retombée 0,5 bar plus bas.
+    pub pilot: f64,
 }
 
 /// Conductance sonique en L/(s·bar) vers m³/(s·Pa).
@@ -136,6 +138,7 @@ impl From<&Settings> for Laws {
                     piston_mass: pos(a.piston_mass_kg, 0.001),
                     viscous_friction: pos(a.viscous_friction_ns_m, 0.0),
                     dry_friction: pos(a.dry_friction_n, 0.0),
+                    pilot: pos(a.pilot_pressure_bar, 0.1) * 1.0e5,
                 }
             },
         }

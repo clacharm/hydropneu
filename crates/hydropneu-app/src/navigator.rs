@@ -219,8 +219,25 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     let mut edited = false;
     let mut changed = false;
     let mut started = false;
+    // Vérins qui peuvent actionner un galet.
+    let cylinders: Vec<(ComponentId, String)> = doc
+        .circuit
+        .components
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind(),
+                ComponentKind::PneuDoubleActingCylinder
+                    | ComponentKind::PneuSingleActingCylinder
+                    | ComponentKind::DoubleActingCylinder
+                    | ComponentKind::SingleActingCylinder
+                    | ComponentKind::DoubleRodCylinder
+            )
+        })
+        .map(|c| (c.id, c.tag.clone()))
+        .collect();
     if let Some(comp) = doc.circuit.component_mut(id) {
-        valve_ui(ui, pal, &mut comp.params, &mut edited, &mut changed);
+        valve_ui(ui, pal, &mut comp.params, &cylinders, &mut edited, &mut changed);
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");
@@ -406,7 +423,14 @@ fn position_radio<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &
         .changed()
 }
 
-fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, moved: &mut bool) {
+fn valve_ui(
+    ui: &mut Ui,
+    pal: &Palette,
+    params: &mut Params,
+    cylinders: &[(ComponentId, String)],
+    edited: &mut bool,
+    moved: &mut bool,
+) {
     let momentary: Vec<bool> = (0..3).map(|c| params.is_momentary(c)).collect();
     let three = params.cell_count() == Some(3);
     let preset = params.control_preset();
@@ -494,6 +518,47 @@ fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, 
         if let Some(rest) = params.rest_cell() {
             *moved |= params.set_cell(rest);
         }
+    }
+    if params.is_automatic() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Pilotage ou galet : pendant la simulation, le calcul manœuvre ce distributeur \
+                 d'après ses signaux. Sans signal ni ressort, il garde sa position (mémoire) : \
+                 un clic sur une case la change alors (commande manuelle auxiliaire).",
+            )
+            .size(12.0)
+            .color(pal.text_dim),
+        );
+    }
+    let roller = params
+        .controls()
+        .is_some_and(|c| c.left.command == Command::Roller || c.right.command == Command::Roller);
+    if let (true, Some(cam)) = (roller, params.cam_mut()) {
+        section(ui, pal, "Galet (capteur de fin de course)");
+        let name = |id: Option<ComponentId>| {
+            id.and_then(|id| cylinders.iter().find(|c| c.0 == id))
+                .map_or("aucun vérin".to_owned(), |c| c.1.clone())
+        };
+        let mut cylinder = cam.map(|c| c.cylinder);
+        let mut extended = cam.is_some_and(|c| c.extended);
+        ui.horizontal(|ui| {
+            ui.label("Actionné par");
+            egui::ComboBox::from_id_salt("hp_came_verin")
+                .width(120.0)
+                .selected_text(name(cylinder))
+                .show_ui(ui, |ui| {
+                    *edited |= ui.selectable_value(&mut cylinder, None, "aucun vérin").changed();
+                    for (id, tag) in cylinders {
+                        *edited |= ui.selectable_value(&mut cylinder, Some(*id), tag).changed();
+                    }
+                });
+        });
+        ui.add_enabled_ui(cylinder.is_some(), |ui| {
+            *edited |= ui.radio_value(&mut extended, false, "tige rentrée (a0)").changed();
+            *edited |= ui.radio_value(&mut extended, true, "tige sortie (a1)").changed();
+        });
+        *cam = cylinder.map(|cylinder| hydropneu_core::Cam { cylinder, extended });
     }
     let Some(controls) = params.controls_mut() else { return };
     section(ui, pal, "Commandes");

@@ -589,7 +589,7 @@ fn paint_component(
     tf: &Transform,
     pal: &Palette,
     state: (bool, bool),
-    prims: Vec<sym::Prim>,
+    (prims, tag_at): (Vec<sym::Prim>, sym::V),
     bounds: Rect,
 ) {
     let (selected, hovered) = state;
@@ -612,9 +612,8 @@ fn paint_component(
     }
     paint_prims(painter, &prims, &|v| tf.to_screen(sym::to_world(c, v)), tf.scale, pal);
     if c.kind() != ComponentKind::Tee {
-        let [_, y0, x1, _] = sym::world_bounds(c);
         painter.text(
-            tf.to_screen([x1 + 0.6, y0]),
+            tf.to_screen(tag_at),
             Align2::LEFT_TOP,
             &c.tag,
             FontId::proportional((0.95 * tf.scale).clamp(9.0, 18.0)),
@@ -842,7 +841,10 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
             &tf,
             pal,
             state,
-            sym::component_symbol(&doc.circuit, c, dynamic),
+            (
+                sym::component_symbol(&doc.circuit, c, dynamic),
+                sym::tag_anchor(c, dynamic.valve_shift),
+            ),
             shown_bounds(doc, c, &tf),
         );
     }

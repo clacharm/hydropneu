@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt;
 
-use crate::catalog::{ComponentKind, Params, PortDomain, ValveCenter, ValvePosition};
+use crate::catalog::{Command, ComponentKind, Params, PortDomain, Side, ValveCenter, ValvePosition};
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 use laws::{restriction_conductance, RHO_ANR, R_AIR};
@@ -36,6 +36,10 @@ const MAX_NEWTON: usize = 25;
 
 /// Orifices au plus par composant (distributeur 5/2 et ses pilotages).
 const MAX_PORTS: usize = 8;
+/// Retombée d'un pilotage sous sa pression de basculement (Pa).
+const PILOT_HYSTERESIS: f64 = 0.5e5;
+/// Course de la tige sur laquelle elle appuie sur un galet (m).
+const CAM_TRAVEL: f64 = 2.0e-3;
 
 /// Échelles de convergence de Newton, par nature d'inconnue.
 const SCALE_P: f64 = 10.0; // Pa
@@ -94,6 +98,9 @@ struct Element {
     gravity: f64,
     /// Composant relié à des nœuds d'air : débits massiques (kg/s).
     air: bool,
+    /// Distributeur automatique : signal présent à gauche, à droite
+    /// (hystérésis du pilotage).
+    signals: [bool; 2],
 }
 
 pub struct Simulation {
@@ -416,6 +423,7 @@ impl Simulation {
                 speed: 0.0,
                 gravity,
                 air: on_air,
+                signals: [false; 2],
             });
         }
         let mut sim = Self {
@@ -478,6 +486,7 @@ impl Simulation {
         self.refresh(circuit);
         let end = self.time + dt;
         while self.time < end - 1.0e-12 {
+            self.switch_valves();
             let h = self.h.min(end - self.time).min(self.laws.h_max);
             match self.step(h) {
                 Some(iterations) => {
@@ -496,6 +505,74 @@ impl Simulation {
         }
         self.record_flows();
         Ok(())
+    }
+
+    /// Manœuvre les distributeurs pilotés ou à galet d'après l'état courant :
+    /// la case d'un côté dont le signal est présent (seul), sinon celle du
+    /// ressort, sinon la case gardée (mémoire).
+    fn switch_valves(&mut self) {
+        let p = self.pressures(&self.u);
+        let rods: Vec<(ComponentId, f64, f64)> = self
+            .elements
+            .iter()
+            .filter_map(|e| Some((e.id, self.u[e.mech?], cylinder_geometry(&e.params)?.2)))
+            .collect();
+        let pilot = self.laws.air.pilot;
+        for el in &mut self.elements {
+            if !el.params.is_automatic() {
+                continue;
+            }
+            let (Some(c), Some((left_port, right_port))) = (el.params.controls().copied(), el.params.pilot_ports())
+            else {
+                continue;
+            };
+            let kind = el.params.kind();
+            let cam = el.params.cam();
+            let signal = |side: Side, port: &str, was: bool| match side.command {
+                Command::Pilot => {
+                    let pv = el
+                        .nodes
+                        .get(port_index(kind, port))
+                        .filter(|n| **n != usize::MAX)
+                        .map_or(0.0, |n| p[*n]);
+                    pv > if was { pilot - PILOT_HYSTERESIS } else { pilot }
+                }
+                Command::Roller => cam.is_some_and(|cam| {
+                    rods.iter().any(|&(id, x, stroke)| {
+                        id == cam.cylinder
+                            && if cam.extended {
+                                x >= stroke - CAM_TRAVEL
+                            } else {
+                                x <= CAM_TRAVEL
+                            }
+                    })
+                }),
+                _ => false,
+            };
+            let left = signal(c.left, left_port, el.signals[0]);
+            let right = signal(c.right, right_port, el.signals[1]);
+            el.signals = [left, right];
+            let target = match (left, right) {
+                (true, false) => Some(0),
+                (false, true) => Some(1),
+                (true, true) => None,
+                (false, false) if c.left.spring => Some(0),
+                (false, false) if c.right.spring => Some(1),
+                (false, false) => None,
+            };
+            if let Some(cell) = target {
+                el.params.set_cell(cell);
+            }
+        }
+    }
+
+    /// Case de chaque distributeur manœuvré par le calcul (pilotage, galet),
+    /// à recopier dans le montage pour l'affichage.
+    pub fn valve_cells(&self) -> impl Iterator<Item = (ComponentId, usize)> + '_ {
+        self.elements
+            .iter()
+            .filter(|e| e.params.is_automatic())
+            .filter_map(|e| Some((e.id, e.params.active_cell()?)))
     }
 
     /// Pressions de tous les nœuds pour les inconnues `u`.

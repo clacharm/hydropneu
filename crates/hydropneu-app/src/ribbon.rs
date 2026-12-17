@@ -61,6 +61,10 @@ pub fn commands() -> Vec<(String, Action)> {
         .collect();
     list.extend(Workspace::ALL.map(|w| (format!("Espace de travail : {}", w.label()), Action::SetWorkspace(w))));
     list.extend(
+        hydropneu_core::examples::Example::ALL
+            .map(|e| (format!("Ouvrir l'exemple : {}", e.label()), Action::OpenExample(e))),
+    );
+    list.extend(
         [
             ("Rotation du composant (R)", Action::Rotate),
             ("Retourner le composant (M)", Action::Mirror),
@@ -73,7 +77,6 @@ pub fn commands() -> Vec<(String, Action)> {
             ("Thème clair / sombre", Action::ToggleTheme),
             ("Vérifier le schéma", Action::Check),
             ("Nouveau montage", Action::NewDocument),
-            ("Ouvrir l'exemple : montage 1", Action::OpenExample),
             ("Ouvrir un montage (.hpn, .h+p)", Action::Open),
             ("Enregistrer (Ctrl S)", Action::Save),
             ("Enregistrer sous…", Action::SaveAs),

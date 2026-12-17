@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::circuit::ComponentId;
+
 /// Nature d'un composant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
@@ -563,10 +565,12 @@ impl ComponentKind {
                 normally_open: false,
                 actuated: false,
                 controls: ControlPreset::PushButtonSpring.controls(false),
+                cam: None,
             },
             K::PneuValve52 => Params::PneuValve52 {
                 actuated: false,
                 controls: ControlPreset::PushButtonSpring.controls(false),
+                cam: None,
             },
             K::PneuFlowRestrictor => Params::PneuFlowRestrictor { section_mm2: 1.0 },
             K::PneuSingleActingCylinder => Params::PneuSingleActingCylinder {
@@ -732,6 +736,15 @@ impl Controls {
             right: lever,
         }
     }
+}
+
+/// Came d'un distributeur à galet : la tige d'un vérin l'actionne en fin de
+/// course (capteur de fin de course a0, a1…).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cam {
+    pub cylinder: ComponentId,
+    /// Vrai : actionné tige sortie (a1) ; faux : tige rentrée (a0).
+    pub extended: bool,
 }
 
 /// Commandes types proposées dans les propriétés d'un distributeur.
@@ -959,11 +972,16 @@ pub enum Params {
         /// Vrai : case de gauche (actionnée) ; faux : case de droite (repos).
         actuated: bool,
         controls: Controls,
+        /// Galet : vérin qui l'actionne.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cam: Option<Cam>,
     },
     #[serde(rename = "pneu_valve52")]
     PneuValve52 {
         actuated: bool,
         controls: Controls,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cam: Option<Cam>,
     },
     /// Étranglement réglable, clapet libre de la sortie vers l'entrée.
     PneuFlowRestrictor {
@@ -1067,6 +1085,42 @@ impl Params {
                 pilot(&controls.right)
             }
             _ => self.kind().port(id).is_some(),
+        }
+    }
+
+    /// Distributeur pneumatique dont la position suit des signaux (pilotage,
+    /// galet) : le moteur de calcul le manœuvre lui-même.
+    pub fn is_automatic(&self) -> bool {
+        let auto = |s: &Side| matches!(s.command, Command::Pilot | Command::Roller);
+        match self {
+            Params::PneuValve32 { controls, .. } | Params::PneuValve52 { controls, .. } => {
+                auto(&controls.left) || auto(&controls.right)
+            }
+            _ => false,
+        }
+    }
+
+    /// Came d'un distributeur à galet.
+    pub fn cam(&self) -> Option<Cam> {
+        match self {
+            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } => *cam,
+            _ => None,
+        }
+    }
+
+    pub fn cam_mut(&mut self) -> Option<&mut Option<Cam>> {
+        match self {
+            Params::PneuValve32 { cam, .. } | Params::PneuValve52 { cam, .. } => Some(cam),
+            _ => None,
+        }
+    }
+
+    /// Orifices de pilotage gauche et droit d'un distributeur pneumatique.
+    pub fn pilot_ports(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Params::PneuValve32 { .. } => Some(("12", "10")),
+            Params::PneuValve52 { .. } => Some(("14", "12")),
+            _ => None,
         }
     }
 
