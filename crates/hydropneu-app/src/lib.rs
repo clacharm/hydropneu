@@ -1395,6 +1395,9 @@ mod tests {
             let example = match n {
                 "2" => examples::Example::Pneumatique2,
                 "3" => examples::Example::Pneumatique3,
+                "4" => examples::Example::Pneumatique4,
+                "5" => examples::Example::Pneumatique5,
+                "6" => examples::Example::Pneumatique6,
                 _ => examples::Example::Pneumatique1,
             };
             app.docs[0] = Document::new(example.build());

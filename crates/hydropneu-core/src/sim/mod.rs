@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt;
 
-use crate::catalog::{Command, ComponentKind, Params, PortDomain, Side, ValveCenter, ValvePosition};
+use crate::catalog::{Command, ComponentKind, Params, PneuCenter, PortDomain, Side, ValveCenter, ValvePosition};
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 use laws::{restriction_conductance, RHO_ANR, R_AIR};
@@ -36,10 +36,22 @@ const MAX_NEWTON: usize = 25;
 
 /// Orifices au plus par composant (distributeur 5/2 et ses pilotages).
 const MAX_PORTS: usize = 8;
+/// Générateur de vide : conductances de la buse et de l'aspiration
+/// (m³/(s·Pa)), vide maximal (Pa) atteint dès la pression d'alimentation
+/// VACUUM_FULL_SUPPLY (Pa).
+const VACUUM_NOZZLE_C: f64 = 0.3e-3 / 1.0e5;
+const VACUUM_SUCTION_C: f64 = 0.15e-3 / 1.0e5;
+const VACUUM_DEPTH: f64 = 0.88e5;
+const VACUUM_FULL_SUPPLY: f64 = 4.0e5;
 /// Retombée d'un pilotage sous sa pression de basculement (Pa).
 const PILOT_HYSTERESIS: f64 = 0.5e5;
 /// Course de la tige sur laquelle elle appuie sur un galet (m).
 const CAM_TRAVEL: f64 = 2.0e-3;
+/// Galet escamotable : posé un peu avant la fin de course (m), il n'est
+/// actionné que par une tige qui va vers lui plus vite que ONE_WAY_SPEED
+/// (m/s).
+const ONE_WAY_TRAVEL: f64 = 8.0e-3;
+const ONE_WAY_SPEED: f64 = 5.0e-3;
 
 /// Échelles de convergence de Newton, par nature d'inconnue.
 const SCALE_P: f64 = 10.0; // Pa
@@ -273,6 +285,15 @@ fn valve_passages(params: &Params) -> &'static [(&'static str, &'static str)] {
                 &[("1", "2"), ("4", "5")]
             }
         }
+        Params::PneuValve53 { center, position, .. } => match position {
+            ValvePosition::Left => &[("1", "4"), ("2", "3")],
+            ValvePosition::Right => &[("1", "2"), ("4", "5")],
+            ValvePosition::Center => match center {
+                PneuCenter::Closed => &[],
+                PneuCenter::Exhaust => &[("4", "5"), ("2", "3")],
+                PneuCenter::Pressure => &[("1", "4"), ("1", "2")],
+            },
+        },
         _ => &[],
     }
 }
@@ -512,10 +533,14 @@ impl Simulation {
     /// ressort, sinon la case gardée (mémoire).
     fn switch_valves(&mut self) {
         let p = self.pressures(&self.u);
-        let rods: Vec<(ComponentId, f64, f64)> = self
+        // Tiges : repère, position, vitesse, course.
+        let rods: Vec<(ComponentId, f64, f64, f64)> = self
             .elements
             .iter()
-            .filter_map(|e| Some((e.id, self.u[e.mech?], cylinder_geometry(&e.params)?.2)))
+            .filter_map(|e| {
+                let m = e.mech?;
+                Some((e.id, self.u[m], self.u[m + 1], cylinder_geometry(&e.params)?.2))
+            })
             .collect();
         let pilot = self.laws.air.pilot;
         for el in &mut self.elements {
@@ -538,12 +563,14 @@ impl Simulation {
                     pv > if was { pilot - PILOT_HYSTERESIS } else { pilot }
                 }
                 Command::Roller => cam.is_some_and(|cam| {
-                    rods.iter().any(|&(id, x, stroke)| {
+                    rods.iter().any(|&(id, x, v, stroke)| {
                         id == cam.cylinder
-                            && if cam.extended {
-                                x >= stroke - CAM_TRAVEL
-                            } else {
-                                x <= CAM_TRAVEL
+                            && match (cam.extended, cam.one_way) {
+                                (true, false) => x >= stroke - CAM_TRAVEL,
+                                (false, false) => x <= CAM_TRAVEL,
+                                // Escamotable : seulement au passage vers lui.
+                                (true, true) => x >= stroke - ONE_WAY_TRAVEL && v > ONE_WAY_SPEED,
+                                (false, true) => x <= ONE_WAY_TRAVEL && v < -ONE_WAY_SPEED,
                             }
                     })
                 }),
@@ -552,13 +579,12 @@ impl Simulation {
             let left = signal(c.left, left_port, el.signals[0]);
             let right = signal(c.right, right_port, el.signals[1]);
             el.signals = [left, right];
+            let last = el.params.cell_count().unwrap_or(2) - 1;
             let target = match (left, right) {
                 (true, false) => Some(0),
-                (false, true) => Some(1),
+                (false, true) => Some(last),
                 (true, true) => None,
-                (false, false) if c.left.spring => Some(0),
-                (false, false) if c.right.spring => Some(1),
-                (false, false) => None,
+                (false, false) => el.params.rest_cell(),
             };
             if let Some(cell) = target {
                 el.params.set_cell(cell);
@@ -595,6 +621,11 @@ impl Simulation {
             })
             .collect();
         for el in &self.elements {
+            if let (Params::AirTank { volume_l }, Some(&n)) = (&el.params, el.nodes.first()) {
+                if n != usize::MAX {
+                    vol[n] += volume_l.max(0.001) * 1.0e-3;
+                }
+            }
             let (Some((a_cap, a_rod, stroke)), Some(m)) = (cylinder_geometry(&el.params), el.mech) else {
                 continue;
             };
@@ -762,10 +793,29 @@ impl Simulation {
                 flows[port_index(kind, "out")] += air.orifice(air.valve_c * 0.25 * relieve, pr("out"), 0.0);
                 0.0
             }
-            Params::PneuValve32 { .. } | Params::PneuValve52 { .. } => {
+            Params::PneuValve32 { .. } | Params::PneuValve52 { .. } | Params::PneuValve53 { .. } => {
                 for (a, b) in valve_passages(&el.params) {
                     through(a, b, air.orifice(air.valve_c, pr(a), pr(b)), flows);
                 }
+                0.0
+            }
+            Params::QuickExhaust => {
+                // Clapet à membrane : 1 → 2 tant que l'alimentation l'emporte,
+                // sinon 2 → 3, grand ouvert, au plus près du vérin.
+                let d = pr("1") - pr("2");
+                let admit = laws::opening(d, 0.05e5, 0.1e5);
+                let vent = laws::opening(-d, 0.05e5, 0.1e5);
+                through("1", "2", air.orifice(air.valve_c * admit, pr("1"), pr("2")), flows);
+                through("2", "3", air.orifice(air.silencer_c * vent, pr("2"), pr("3")), flows);
+                0.0
+            }
+            Params::VacuumGenerator => {
+                // Buse : l'air d'alimentation part à l'échappement ; le venturi
+                // aspire l'orifice 2 vers un vide qui se creuse avec la
+                // pression d'alimentation (-0,88 bar dès 4 bar).
+                through("1", "3", air.orifice(VACUUM_NOZZLE_C, pr("1"), pr("3")), flows);
+                let depth = VACUUM_DEPTH * laws::opening(pr("1"), 0.0, VACUUM_FULL_SUPPLY);
+                through("2", "3", air.orifice(VACUUM_SUCTION_C, pr("2"), -depth), flows);
                 0.0
             }
             Params::PneuThrottle { section_mm2 } => {

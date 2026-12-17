@@ -731,7 +731,7 @@ Réglé le 16/12/2026 :
    sous 7 bar : 96 L/min normaux dans les deux sens. Le tachymètre vise à
    l'insertion le premier arbre du montage ; instruments réservés à
    l'hydraulique (pas encore de moteur pneumatique).
-   (b) **Pneumatique séquentielle** — temporisation pneumatique (3/2
+   (b) **fait (17/12/2026)** **Pneumatique séquentielle** — temporisation pneumatique (3/2
    temporisé : pilotage à travers un étrangleur réglable dans un volume
    interne, basculement au seuil, retour rapide par clapet) ; galet
    escamotable (actionné seulement quand la tige se déplace vers lui :
@@ -741,6 +741,19 @@ Réglé le 16/12/2026 :
    ventouse (effort de maintien). Montages : cycle continu A+ A−
    (sélecteur à levier), A+ B+ A− B−, A+ B+ B− A− avec galets
    escamotables, temporisation en fin de course.
+   Réalisé : la temporisation se monte comme sur le symbole ISO (réducteur
+   de débit, réservoir d'air, 3/2 piloté), dans le montage 4 ; galet
+   escamotable = option de la came (actionné à moins de 8 mm de sa fin de
+   course quand la tige va vers lui à plus de 5 mm/s), trait oblique sur
+   le symbole ; 5/3 à trois centres, pilotage centré par ressorts ;
+   soupape d'échappement rapide ; générateur de vide (-0,88 bar dès 4 bar
+   d'alimentation) et ventouse (effort de maintien, « tient » ou
+   « lâche » sur le schéma). Validé : pente de remplissage d'un réservoir
+   de 1 L, tige arrêtée au centre fermé, réservoir vidé par l'orifice 3 de
+   la soupape, vide et effort de 110,6 N pour Ø 40, séquences
+   A+ B+ A− B− et A+ B+ B− A− dans l'ordre (et bloquée sans galets
+   escamotables), cycle continu avec un arrêt de 0,79 s en fin de course
+   (V Δp / (r T C ρ0 p₁)). Exemples 4, 5 et 6 au menu.
    (c) **Hydraulique complémentaire** — pompe à cylindrée variable
    (cylindrée réglable, compensation de pression facultative) ; valve
    d'équilibrage (charge motrice retenue, ouverture assistée par le

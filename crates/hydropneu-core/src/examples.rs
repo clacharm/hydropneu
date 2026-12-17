@@ -85,14 +85,20 @@ pub enum Example {
     Pneumatique1,
     Pneumatique2,
     Pneumatique3,
+    Pneumatique4,
+    Pneumatique5,
+    Pneumatique6,
 }
 
 impl Example {
-    pub const ALL: [Example; 4] = [
+    pub const ALL: [Example; 7] = [
         Example::Montage1,
         Example::Pneumatique1,
         Example::Pneumatique2,
         Example::Pneumatique3,
+        Example::Pneumatique4,
+        Example::Pneumatique5,
+        Example::Pneumatique6,
     ];
 
     pub fn label(self) -> &'static str {
@@ -101,6 +107,9 @@ impl Example {
             Example::Pneumatique1 => "Pneumatique 1 — commande directe, vitesse réglée à l'échappement",
             Example::Pneumatique2 => "Pneumatique 2 — commande bimanuelle (cellule ET)",
             Example::Pneumatique3 => "Pneumatique 3 — aller-retour semi-automatique A+ A−",
+            Example::Pneumatique4 => "Pneumatique 4 — cycle continu A+ A− temporisé en fin de course",
+            Example::Pneumatique5 => "Pneumatique 5 — séquence A+ B+ A− B−",
+            Example::Pneumatique6 => "Pneumatique 6 — séquence A+ B+ B− A−, galets escamotables",
         }
     }
 
@@ -110,6 +119,9 @@ impl Example {
             Example::Pneumatique1 => pneumatique1(),
             Example::Pneumatique2 => pneumatique2(),
             Example::Pneumatique3 => pneumatique3(),
+            Example::Pneumatique4 => pneumatique4(),
+            Example::Pneumatique5 => pneumatique5(),
+            Example::Pneumatique6 => pneumatique6(),
         }
     }
 }
@@ -191,7 +203,13 @@ pub fn pneumatique3() -> Circuit {
     let mut c = Circuit::new("Pneumatique 3");
     let (cylinder, valve, and) = cylinder_and_and_cell(&mut c, ControlPreset::DoublePilot);
     let start = valve32(&mut c, g(-12, 24), ControlPreset::PushButtonSpring, None);
-    let cam = |extended| Some(Cam { cylinder, extended });
+    let cam = |extended| {
+        Some(Cam {
+            cylinder,
+            extended,
+            one_way: false,
+        })
+    };
     let a0 = valve32(&mut c, g(16, 24), ControlPreset::PushButtonSpring, cam(false));
     let a1 = valve32(&mut c, g(44, 12), ControlPreset::PushButtonSpring, cam(true));
     for v in [a0, a1] {
@@ -209,6 +227,171 @@ pub fn pneumatique3() -> Circuit {
     // Tige rentrée au départ : a0 est actionné.
     if let Some(x) = c.component_mut(a0) {
         x.params.set_cell(0);
+    }
+    c
+}
+
+/// Distributeur 3/2 à galet (capteur de fin de course) actionné par
+/// `cylinder`, tige sortie (`extended`) ou rentrée ; escamotable si
+/// `one_way`. Posé en `at` avec sa source.
+fn roller(c: &mut Circuit, at: GridPos, cylinder: ComponentId, extended: bool, one_way: bool) -> ComponentId {
+    let cam = Cam {
+        cylinder,
+        extended,
+        one_way,
+    };
+    let id = valve32(c, at, ControlPreset::PushButtonSpring, Some(cam));
+    if let Some(ctl) = c.component_mut(id).and_then(|x| x.params.controls_mut()) {
+        ctl.left.command = crate::catalog::Command::Roller;
+    }
+    // Tige rentrée au départ : un capteur a0 non escamotable est actionné.
+    if !extended && !one_way {
+        if let Some(x) = c.component_mut(id) {
+            x.params.set_cell(0);
+        }
+    }
+    id
+}
+
+/// Un vérin double effet piloté par un 5/2 bistable (double pilotage), avec
+/// la vitesse réglée à l'échappement des deux côtés, décalé de `dx` : même
+/// disposition que [`pneumatique1`]. Rend (vérin, distributeur).
+fn axis(c: &mut Circuit, dx: i32) -> (ComponentId, ComponentId) {
+    let cylinder = c.add(K::PneuDoubleActingCylinder.default_params(), g(dx, -24));
+    let restrictor_cap = c.add(K::PneuFlowRestrictor.default_params(), g(dx + 12, -9));
+    let restrictor_rod = c.add(K::PneuFlowRestrictor.default_params(), g(dx + 32, -20));
+    let valve = c.add(
+        Params::PneuValve52 {
+            actuated: false,
+            controls: ControlPreset::DoublePilot.controls(false),
+            cam: None,
+        },
+        g(dx + 20, 0),
+    );
+    let source = c.add(Params::AirSource { pressure_bar: 6.0 }, g(dx + 23, 9));
+    let links = [
+        (p(cylinder, "cap"), p(restrictor_cap, "in"), vec![g(dx + 12, -15)]),
+        (p(restrictor_cap, "out"), p(valve, "4"), vec![]),
+        (p(cylinder, "rod"), p(restrictor_rod, "in"), vec![g(dx + 32, -29)]),
+        (p(restrictor_rod, "out"), p(valve, "2"), vec![]),
+        (p(source, "out"), p(valve, "1"), vec![]),
+    ];
+    for (a, b, waypoints) in links {
+        c.connect(a, b, waypoints).expect("axe pneumatique");
+    }
+    (cylinder, valve)
+}
+
+/// Pneumatique 4 : cycle continu A+ A−. Le sélecteur à levier (marche)
+/// autorise le départ tige rentrée (cellule ET avec a0) ; en fin de course,
+/// a1 remplit un réservoir de 0,1 L à travers un réducteur de 0,2 mm² : le
+/// distributeur de temporisation bascule à 2 bar, environ 0,7 s plus tard,
+/// et fait rentrer la tige.
+pub fn pneumatique4() -> Circuit {
+    let mut c = Circuit::new("Pneumatique 4");
+    c.workspace = Workspace::Pneumatic;
+    let (cylinder, valve) = axis(&mut c, 0);
+    let and = c.add(K::TwoPressureValve.default_params(), g(4, 12));
+    let run = valve32(&mut c, g(-12, 26), ControlPreset::Levers, None);
+    let a0 = roller(&mut c, g(16, 26), cylinder, false, false);
+    let a1 = roller(&mut c, g(52, 26), cylinder, true, false);
+    // Temporisation : a1 remplit le réservoir à travers le réducteur
+    // (étranglé dans ce sens, vidange rapide par le clapet) ; le
+    // distributeur de temporisation, retourné, a son pilotage à droite.
+    let restrictor = c.add(Params::PneuFlowRestrictor { section_mm2: 0.2 }, g(53, 16));
+    let tee = c.add(Params::Tee, g(53, 6));
+    let tank = c.add(Params::AirTank { volume_l: 0.1 }, g(60, 9));
+    let timer = c.add(
+        Params::PneuValve32 {
+            normally_open: false,
+            actuated: false,
+            controls: ControlPreset::PilotSpring.controls(false),
+            cam: None,
+        },
+        g(42, -2),
+    );
+    for (id, rotation, mirrored) in [(restrictor, Rotation::R180, false), (timer, Rotation::R0, true)] {
+        if let Some(x) = c.component_mut(id) {
+            x.rotation = rotation;
+            x.mirrored = mirrored;
+        }
+    }
+    source_under(&mut c, timer, g(42, -2), -1);
+    for (a, b, waypoints) in [
+        (p(and, "out"), p(valve, "14"), vec![]),
+        (p(run, "2"), p(and, "a"), vec![]),
+        (p(a0, "2"), p(and, "b"), vec![]),
+        (p(a1, "2"), p(restrictor, "in"), vec![]),
+        (p(restrictor, "out"), p(tee, "1"), vec![]),
+        (p(tee, "2"), p(tank, "port"), vec![]),
+        (p(tee, "3"), p(timer, "12"), vec![g(53, -2)]),
+        (p(timer, "2"), p(valve, "12"), vec![g(41, -6), g(33, -6), g(33, 0)]),
+    ] {
+        c.connect(a, b, waypoints).expect("pneumatique 4");
+    }
+    c
+}
+
+/// Pneumatique 5 : A+ B+ A− B−, sans signal bloquant. A+ = m · b0,
+/// B+ = a1, A− = b1, B− = a0.
+pub fn pneumatique5() -> Circuit {
+    let mut c = Circuit::new("Pneumatique 5");
+    c.workspace = Workspace::Pneumatic;
+    let (a, valve_a) = axis(&mut c, 0);
+    let (b, valve_b) = axis(&mut c, 48);
+    let and = c.add(K::TwoPressureValve.default_params(), g(4, 12));
+    let start = valve32(&mut c, g(-12, 26), ControlPreset::PushButtonSpring, None);
+    let b0 = roller(&mut c, g(16, 26), b, false, false);
+    let a1 = roller(&mut c, g(36, 26), a, true, false);
+    let b1 = roller(&mut c, g(56, 26), b, true, false);
+    let a0 = roller(&mut c, g(76, 26), a, false, false);
+    for (x, y) in [
+        (p(start, "2"), p(and, "a")),
+        (p(b0, "2"), p(and, "b")),
+        (p(and, "out"), p(valve_a, "14")),
+    ] {
+        c.connect(x, y, vec![]).expect("pneumatique 5");
+    }
+    // Pilotages tracés à des hauteurs distinctes.
+    for (x, y, waypoints) in [
+        (p(a1, "2"), p(valve_b, "14"), vec![g(37, 16), g(55, 16), g(55, 0)]),
+        (p(b1, "2"), p(valve_a, "12"), vec![g(57, 13), g(33, 13), g(33, 0)]),
+        (p(a0, "2"), p(valve_b, "12"), vec![g(77, 19), g(81, 19), g(81, 0)]),
+    ] {
+        c.connect(x, y, waypoints).expect("pneumatique 5");
+    }
+    c
+}
+
+/// Pneumatique 6 : A+ B+ B− A−. Sans précaution, a1 bloquerait B− et b0
+/// bloquerait A− : a1 et b0 sont des galets escamotables, qui ne donnent
+/// qu'une impulsion au passage de la tige. A+ = m · a0, B+ = a1 (impulsion),
+/// B− = b1, A− = b0 (impulsion, au retour de B).
+pub fn pneumatique6() -> Circuit {
+    let mut c = Circuit::new("Pneumatique 6");
+    c.workspace = Workspace::Pneumatic;
+    let (a, valve_a) = axis(&mut c, 0);
+    let (b, valve_b) = axis(&mut c, 48);
+    let and = c.add(K::TwoPressureValve.default_params(), g(4, 12));
+    let start = valve32(&mut c, g(-12, 26), ControlPreset::PushButtonSpring, None);
+    let a0 = roller(&mut c, g(16, 26), a, false, false);
+    let a1 = roller(&mut c, g(36, 26), a, true, true);
+    let b1 = roller(&mut c, g(56, 26), b, true, false);
+    let b0 = roller(&mut c, g(76, 26), b, false, true);
+    for (x, y) in [
+        (p(start, "2"), p(and, "a")),
+        (p(a0, "2"), p(and, "b")),
+        (p(and, "out"), p(valve_a, "14")),
+    ] {
+        c.connect(x, y, vec![]).expect("pneumatique 6");
+    }
+    // Pilotages tracés à des hauteurs distinctes.
+    for (x, y, waypoints) in [
+        (p(a1, "2"), p(valve_b, "14"), vec![g(37, 16), g(55, 16), g(55, 0)]),
+        (p(b1, "2"), p(valve_b, "12"), vec![g(57, 19), g(81, 19), g(81, 0)]),
+        (p(b0, "2"), p(valve_a, "12"), vec![g(77, 13), g(33, 13), g(33, 0)]),
+    ] {
+        c.connect(x, y, waypoints).expect("pneumatique 6");
     }
     c
 }

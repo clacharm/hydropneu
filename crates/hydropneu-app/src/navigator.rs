@@ -2,7 +2,8 @@
 
 use egui::{CollapsingHeader, RichText, Ui};
 use hydropneu_core::{
-    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, Params, PortRef, ValveCenter, ValvePosition,
+    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, Params, PneuCenter, PortRef, ValveCenter,
+    ValvePosition,
 };
 use hydropneu_ui::widgets::{card, card_header};
 use hydropneu_ui::Palette;
@@ -246,6 +247,23 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             }
             lines
         }
+        Params::SuctionCup {
+            diameter_mm,
+            load_mass_kg,
+        } => {
+            let area = calc::disc_area_cm2(diameter_mm);
+            vec![
+                format!(
+                    "Effort de maintien sous -0,88 bar (vide d'un venturi) : {} N",
+                    fr(calc::thrust_n(0.88, area), 0)
+                ),
+                format!(
+                    "Poids de la pièce : {} N",
+                    fr(load_mass_kg * hydropneu_core::units::GRAVITY, 1)
+                ),
+            ]
+        }
+        Params::PneuValve53 { center, .. } => vec![format!("Case centrale : {}", center.label())],
         Params::Tachometer { shaft } => vec![match shaft.and_then(|s| circuit.component(s)) {
             Some(s) => format!("Mesure l'arbre de {} ({})", s.tag, s.kind().label().to_lowercase()),
             None => "Aucun arbre mesuré : le choisir ci-dessous".to_owned(),
@@ -260,7 +278,8 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
                 } else {
                     "tige rentrée (a0)"
                 };
-                vec![format!("Galet actionné par {tag}, {end}")]
+                let kind = if cam.one_way { "Galet escamotable" } else { "Galet" };
+                vec![format!("{kind} actionné par {tag}, {end}")]
             })
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -632,6 +651,23 @@ fn valve_ui(
             *moved |= position_radio(ui, actuated, false, "repos (1→2, 4→5)", momentary[1]);
             *moved |= position_radio(ui, actuated, true, "actionné (1→4, 2→3)", momentary[0]);
         }
+        Params::PneuValve53 { center, position, .. } => {
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            for (i, (p, label)) in [
+                (ValvePosition::Left, "gauche (1→4, 2→3)"),
+                (ValvePosition::Center, "centre"),
+                (ValvePosition::Right, "droite (1→2, 4→5)"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                *moved |= position_radio(ui, position, p, label, momentary[i]);
+            }
+            section(ui, pal, "Case centrale");
+            for c in PneuCenter::ALL {
+                *edited |= ui.radio_value(center, c, c.label()).changed();
+            }
+        }
         _ => return,
     }
     section(ui, pal, "Commande type");
@@ -679,6 +715,7 @@ fn valve_ui(
         };
         let mut cylinder = cam.map(|c| c.cylinder);
         let mut extended = cam.is_some_and(|c| c.extended);
+        let mut one_way = cam.is_some_and(|c| c.one_way);
         ui.horizontal(|ui| {
             ui.label("Actionné par");
             egui::ComboBox::from_id_salt("hp_came_verin")
@@ -694,8 +731,19 @@ fn valve_ui(
         ui.add_enabled_ui(cylinder.is_some(), |ui| {
             *edited |= ui.radio_value(&mut extended, false, "tige rentrée (a0)").changed();
             *edited |= ui.radio_value(&mut extended, true, "tige sortie (a1)").changed();
+            *edited |= ui
+                .checkbox(&mut one_way, "escamotable")
+                .on_hover_text(
+                    "Actionné seulement au passage de la tige qui va vers lui (impulsion), \
+                     ni quand elle repart, ni à l'arrêt : lève un signal bloquant",
+                )
+                .changed();
         });
-        *cam = cylinder.map(|cylinder| hydropneu_core::Cam { cylinder, extended });
+        *cam = cylinder.map(|cylinder| hydropneu_core::Cam {
+            cylinder,
+            extended,
+            one_way,
+        });
     }
     let Some(controls) = params.controls_mut() else { return };
     section(ui, pal, "Commandes");

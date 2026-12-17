@@ -16,8 +16,8 @@ pub mod sim;
 pub mod units;
 
 pub use catalog::{
-    Cam, Command, ComponentKind, ControlPreset, Controls, Family, Field, Params, PortDomain, PortSpec, Side,
-    ValveCenter, ValvePosition, Workspace,
+    Cam, Command, ComponentKind, ControlPreset, Controls, Family, Field, Params, PneuCenter, PortDomain, PortSpec,
+    Side, ValveCenter, ValvePosition, Workspace,
 };
 pub use circuit::{
     Circuit, CircuitError, Component, ComponentId, Connection, CouplingLink, GridPos, Issue, PortRef, Rotation,

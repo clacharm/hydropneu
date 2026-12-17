@@ -293,3 +293,254 @@ fn a_throttle_restricts_both_ways() {
         );
     }
 }
+
+/// Source à `bar` → `first` ; rend la source.
+fn supply(c: &mut Circuit, bar: f64, to: PortRef) -> ComponentId {
+    let source = c.add(Params::AirSource { pressure_bar: bar }, g(0, 20));
+    c.connect(p(source, "out"), to, vec![]).unwrap();
+    source
+}
+
+#[test]
+fn an_air_tank_adds_its_volume() {
+    // Même pente sonique que pour 1 L de conduite, avec un réservoir de 1 L
+    // derrière un T : dp/dt = r T C ρ0 p_amont / V.
+    let mut c = Circuit::new("réservoir");
+    c.workspace = crate::catalog::Workspace::Pneumatic;
+    let restrictor = c.add(K::PneuFlowRestrictor.default_params(), g(0, -10));
+    supply(&mut c, 7.0, p(restrictor, "in"));
+    let tee = c.add(Params::Tee, g(0, -20));
+    let gauge = c.add(Params::PressureGauge, g(5, -20));
+    let tank = c.add(Params::AirTank { volume_l: 1.0 }, g(-5, -20));
+    for (a, b) in [
+        (p(restrictor, "out"), p(tee, "1")),
+        (p(tee, "2"), p(gauge, "port")),
+        (p(tee, "3"), p(tank, "port")),
+    ] {
+        c.connect(a, b, vec![]).unwrap();
+    }
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 0.2).unwrap();
+    let start = sim.pressure_bar(&c, &p(gauge, "port")).unwrap();
+    sim.advance(&c, 0.5).unwrap();
+    let got = sim.pressure_bar(&c, &p(gauge, "port")).unwrap() - start;
+    let volume = 1.0e-3 + 5.0e-6;
+    let expected = R_AIR * T * restriction_conductance(1.0) * RHO_ANR * (7.0e5 + P_ATM) / volume * 0.5 / 1.0e5;
+    assert!(within(got, expected, 2.0), "{got} bar au lieu de {expected}");
+}
+
+#[test]
+fn a_closed_centre_holds_the_rod_mid_stroke() {
+    // 5/3 à centre fermé : la tige sort tant qu'on tient la case de gauche,
+    // puis s'arrête et ne bouge plus au centre.
+    let mut c = Circuit::new("5/3");
+    c.workspace = crate::catalog::Workspace::Pneumatic;
+    let cylinder = c.add(K::PneuDoubleActingCylinder.default_params(), g(0, -24));
+    let valve = c.add(K::PneuValve53.default_params(), g(0, 0));
+    let rod_restrictor = c.add(K::PneuFlowRestrictor.default_params(), g(10, -12));
+    supply(&mut c, 6.0, p(valve, "1"));
+    for (a, b) in [
+        (p(valve, "4"), p(cylinder, "cap")),
+        (p(cylinder, "rod"), p(rod_restrictor, "in")),
+        (p(rod_restrictor, "out"), p(valve, "2")),
+    ] {
+        c.connect(a, b, vec![]).unwrap();
+    }
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let mut sim = Simulation::new(&c);
+    // Tige rentrée et chambre côté tige en pression (case de droite), comme
+    // au banc : sinon rien ne freine la sortie.
+    c.component_mut(valve).unwrap().params.set_cell(2);
+    sim.advance(&c, 0.5).unwrap();
+    assert!(sim.rod(cylinder).unwrap().position_mm < 0.5);
+    c.component_mut(valve).unwrap().params.set_cell(0);
+    sim.advance(&c, 0.15).unwrap();
+    c.component_mut(valve).unwrap().params.set_cell(1);
+    sim.advance(&c, 0.3).unwrap();
+    let x = sim.rod(cylinder).unwrap().position_mm;
+    assert!(x > 10.0 && x < 90.0, "{x} mm");
+    sim.advance(&c, 1.0).unwrap();
+    let later = sim.rod(cylinder).unwrap().position_mm;
+    assert!((later - x).abs() < 1.0, "{x} → {later} mm");
+    // Centre à l'échappement : plus rien ne retient la tige, qui ne repart
+    // pas (pas de pression) ; les deux chambres se vident.
+    if let Some(Params::PneuValve53 { center, .. }) = c.component_mut(valve).map(|v| &mut v.params) {
+        *center = crate::catalog::PneuCenter::Exhaust;
+    }
+    sim.advance(&c, 1.0).unwrap();
+    let cap = sim.pressure_bar(&c, &p(cylinder, "cap")).unwrap();
+    assert!(cap < 0.1, "{cap} bar");
+}
+
+#[test]
+fn a_quick_exhaust_vents_at_the_cylinder() {
+    // Source → 3/2 à bouton → 1 de la soupape ; 2 → réservoir de 0,5 L.
+    // Bouton relâché : le réservoir se vide par l'orifice 3 de la soupape,
+    // pas en repassant par le distributeur.
+    let mut c = Circuit::new("échappement rapide");
+    c.workspace = crate::catalog::Workspace::Pneumatic;
+    let valve = c.add(K::PneuValve32.default_params(), g(0, 0));
+    supply(&mut c, 6.0, p(valve, "1"));
+    let quick = c.add(Params::QuickExhaust, g(0, -10));
+    let tank = c.add(Params::AirTank { volume_l: 0.5 }, g(0, -20));
+    c.connect(p(valve, "2"), p(quick, "1"), vec![]).unwrap();
+    c.connect(p(quick, "2"), p(tank, "port"), vec![]).unwrap();
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let mut sim = Simulation::new(&c);
+    set_actuated(&mut c, valve, true);
+    sim.advance(&c, 1.0).unwrap();
+    let full = sim.pressure_bar(&c, &p(tank, "port")).unwrap();
+    assert!(within(full, 6.0, 2.0), "{full} bar");
+    set_actuated(&mut c, valve, false);
+    sim.advance(&c, 0.02).unwrap();
+    let out_3 = sim.flow_lpm(&c, &p(quick, "3")).unwrap().abs();
+    let back_1 = sim.flow_lpm(&c, &p(quick, "1")).unwrap().abs();
+    assert!(
+        out_3 > 10.0 * back_1.max(1.0),
+        "par 3 : {out_3}, par 1 : {back_1} L/min"
+    );
+    sim.advance(&c, 0.5).unwrap();
+    assert!(sim.pressure_bar(&c, &p(tank, "port")).unwrap() < 0.2);
+}
+
+#[test]
+fn a_venturi_holds_the_part() {
+    // Générateur de vide sous 6 bar, ventouse Ø 40 : vide de -0,88 bar,
+    // effort de maintien 0,88 bar × 12,57 cm² = 110,6 N.
+    let mut c = Circuit::new("vide");
+    c.workspace = crate::catalog::Workspace::Pneumatic;
+    let venturi = c.add(Params::VacuumGenerator, g(0, 0));
+    supply(&mut c, 6.0, p(venturi, "1"));
+    let cup = c.add(K::SuctionCup.default_params(), g(0, -10));
+    c.connect(p(venturi, "2"), p(cup, "port"), vec![]).unwrap();
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 1.0).unwrap();
+    let vacuum = sim.pressure_bar(&c, &p(cup, "port")).unwrap();
+    assert!(within(vacuum, -0.88, 2.0), "{vacuum} bar");
+    let force = -vacuum * 1.0e5 * std::f64::consts::PI * 0.02 * 0.02;
+    assert!(within(force, 110.6, 2.0), "{force} N");
+}
+
+/// Vérins double effet d'un montage, de gauche à droite.
+fn cylinders(c: &Circuit) -> Vec<ComponentId> {
+    let mut v: Vec<&crate::circuit::Component> = c
+        .components
+        .iter()
+        .filter(|x| x.kind() == K::PneuDoubleActingCylinder)
+        .collect();
+    v.sort_by_key(|x| x.pos.x);
+    v.into_iter().map(|x| x.id).collect()
+}
+
+/// Mouvements achevés pendant `seconds`, dans l'ordre : « A+ » quand la tige
+/// du premier vérin arrive en fin de course, « A− » quand elle revient…,
+/// avec l'instant d'arrivée (s, depuis l'appel).
+fn movements(sim: &mut Simulation, c: &mut Circuit, seconds: f64) -> Vec<(String, f64)> {
+    let ids = cylinders(c);
+    let mut last: Vec<f64> = ids.iter().map(|id| sim.rod(*id).unwrap().position_mm).collect();
+    let mut out = Vec::new();
+    for step in 0..(seconds * 1000.0).round() as usize {
+        sim.advance(c, 0.001).unwrap();
+        for (id, cell) in sim.valve_cells().collect::<Vec<_>>() {
+            if let Some(v) = c.component_mut(id) {
+                v.params.set_cell(cell);
+            }
+        }
+        for (k, id) in ids.iter().enumerate() {
+            let x = sim.rod(*id).unwrap().position_mm;
+            let name = ["A", "B"][k];
+            let t = (step + 1) as f64 / 1000.0;
+            if last[k] < 99.0 && x >= 99.0 {
+                out.push((format!("{name}+"), t));
+            }
+            if last[k] > 1.0 && x <= 1.0 {
+                out.push((format!("{name}−"), t));
+            }
+            last[k] = x;
+        }
+    }
+    out
+}
+
+fn names(m: &[(String, f64)]) -> Vec<&str> {
+    m.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+#[test]
+fn sequence_a_plus_b_plus_a_minus_b_minus() {
+    let mut c = crate::examples::pneumatique5();
+    let start = push_buttons(&c)[0];
+    let mut sim = Simulation::new(&c);
+    assert!(movements(&mut sim, &mut c, 0.5).is_empty(), "rien ne bouge sans départ");
+    set_actuated(&mut c, start, true);
+    let m = movements(&mut sim, &mut c, 0.1);
+    set_actuated(&mut c, start, false);
+    let mut m = [m, movements(&mut sim, &mut c, 3.0)].concat();
+    assert_eq!(names(&m), ["A+", "B+", "A−", "B−"], "{m:?}");
+    // Un seul cycle par impulsion.
+    m = movements(&mut sim, &mut c, 1.0);
+    assert!(m.is_empty(), "{m:?}");
+}
+
+#[test]
+fn one_way_rollers_clear_the_blocking_signals() {
+    let mut c = crate::examples::pneumatique6();
+    let start = push_buttons(&c)[0];
+    let mut sim = Simulation::new(&c);
+    assert!(movements(&mut sim, &mut c, 0.5).is_empty());
+    set_actuated(&mut c, start, true);
+    let m = movements(&mut sim, &mut c, 0.1);
+    set_actuated(&mut c, start, false);
+    let m = [m, movements(&mut sim, &mut c, 3.0)].concat();
+    assert_eq!(names(&m), ["A+", "B+", "B−", "A−"], "{m:?}");
+    // Avec des galets ordinaires, b0 (tige B rentrée) pilote A− dès le
+    // départ et bloque A+ : rien ne bouge.
+    let mut c = crate::examples::pneumatique6();
+    for x in &mut c.components {
+        if let Some(Some(cam)) = x.params.cam_mut() {
+            cam.one_way = false;
+        }
+    }
+    let start = push_buttons(&c)[0];
+    let mut sim = Simulation::new(&c);
+    movements(&mut sim, &mut c, 0.5);
+    set_actuated(&mut c, start, true);
+    let m = movements(&mut sim, &mut c, 0.1);
+    set_actuated(&mut c, start, false);
+    let m = [m, movements(&mut sim, &mut c, 3.0)].concat();
+    assert!(m.is_empty(), "{m:?}");
+}
+
+#[test]
+fn continuous_cycle_waits_at_the_end_of_stroke() {
+    // Sélecteur sur marche : cycles A+ A− successifs, avec un arrêt en fin
+    // de course fixé par le réservoir de 0,1 L rempli à travers 0,2 mm² :
+    // 2 bar atteints en V Δp / (r T C ρ0 p_amont) ≈ 0,7 s.
+    let mut c = crate::examples::pneumatique4();
+    let run = push_buttons(&c)[0];
+    let mut sim = Simulation::new(&c);
+    assert!(movements(&mut sim, &mut c, 0.5).is_empty(), "à l'arrêt");
+    set_actuated(&mut c, run, true);
+    let m = movements(&mut sim, &mut c, 6.0);
+    let n = names(&m);
+    assert!(
+        n.len() >= 4 && n.chunks(2).all(|w| w[0] == "A+" && w.get(1).is_none_or(|x| *x == "A−")),
+        "{m:?}"
+    );
+    let volume = 0.1e-3 + 2.0 * 5.0e-6;
+    let wait = volume * 2.0e5 / (R_AIR * T * restriction_conductance(0.2) * RHO_ANR * (6.0e5 + P_ATM));
+    // Départ du retour = fin de la temporisation : la tige met ~0,35 s à rentrer.
+    let (out_at, back_at) = (m[0].1, m[1].1);
+    let pause = back_at - out_at;
+    assert!(
+        pause > wait && pause < wait + 0.8,
+        "{pause} s pour {wait} s de temporisation"
+    );
+    // Sélecteur sur arrêt : le cycle en cours se termine, puis plus rien.
+    set_actuated(&mut c, run, false);
+    let m = movements(&mut sim, &mut c, 3.0);
+    let m2 = movements(&mut sim, &mut c, 2.0);
+    assert!(m.len() <= 2 && m2.is_empty(), "{m:?} puis {m2:?}");
+}

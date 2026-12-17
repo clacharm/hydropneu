@@ -41,6 +41,7 @@ pub enum ComponentKind {
     AirServiceUnit,
     PneuValve32,
     PneuValve52,
+    PneuValve53,
     PneuFlowRestrictor,
     PneuThrottle,
     PneuSingleActingCylinder,
@@ -48,6 +49,10 @@ pub enum ComponentKind {
     ShuttleValve,
     TwoPressureValve,
     Silencer,
+    AirTank,
+    QuickExhaust,
+    VacuumGenerator,
+    SuctionCup,
 }
 
 /// Espace de travail : le catalogue que propose le ruban. Un montage garde le
@@ -231,10 +236,20 @@ const PNEU_VALVE52_PORTS: &[PortSpec] = &[
 ];
 const PNEU_CYLINDER_PORTS: &[PortSpec] = &[air("cap", "chambre côté fond"), air("rod", "chambre côté tige")];
 const PNEU_SINGLE_ACTING_PORTS: &[PortSpec] = &[air("cap", "chambre côté fond")];
+const QUICK_EXHAUST_PORTS: &[PortSpec] = &[
+    air("1", "1 (alimentation)"),
+    air("2", "2 (vers le vérin)"),
+    exhaust("3", "3 (échappement)"),
+];
+const VACUUM_PORTS: &[PortSpec] = &[
+    air("1", "1 (alimentation)"),
+    air("2", "2 (vide)"),
+    exhaust("3", "3 (échappement)"),
+];
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 38] = [
+    pub const ALL: [ComponentKind; 43] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -266,6 +281,7 @@ impl ComponentKind {
         ComponentKind::AirServiceUnit,
         ComponentKind::PneuValve32,
         ComponentKind::PneuValve52,
+        ComponentKind::PneuValve53,
         ComponentKind::PneuFlowRestrictor,
         ComponentKind::PneuThrottle,
         ComponentKind::ShuttleValve,
@@ -273,6 +289,10 @@ impl ComponentKind {
         ComponentKind::PneuDoubleActingCylinder,
         ComponentKind::PneuSingleActingCylinder,
         ComponentKind::Silencer,
+        ComponentKind::AirTank,
+        ComponentKind::QuickExhaust,
+        ComponentKind::VacuumGenerator,
+        ComponentKind::SuctionCup,
     ];
 
     pub fn label(self) -> &'static str {
@@ -308,6 +328,7 @@ impl ComponentKind {
             ComponentKind::AirServiceUnit => "Unité de conditionnement (FRL)",
             ComponentKind::PneuValve32 => "Distributeur pneumatique 3/2",
             ComponentKind::PneuValve52 => "Distributeur pneumatique 5/2",
+            ComponentKind::PneuValve53 => "Distributeur pneumatique 5/3",
             ComponentKind::PneuFlowRestrictor => "Réducteur de débit unidirectionnel",
             ComponentKind::PneuThrottle => "Étrangleur bidirectionnel",
             ComponentKind::PneuSingleActingCylinder => "Vérin pneumatique simple effet",
@@ -315,6 +336,10 @@ impl ComponentKind {
             ComponentKind::ShuttleValve => "Cellule OU (sélecteur de circuit)",
             ComponentKind::TwoPressureValve => "Cellule ET",
             ComponentKind::Silencer => "Silencieux",
+            ComponentKind::AirTank => "Réservoir d'air",
+            ComponentKind::QuickExhaust => "Soupape d'échappement rapide",
+            ComponentKind::VacuumGenerator => "Générateur de vide (venturi)",
+            ComponentKind::SuctionCup => "Ventouse",
         }
     }
 
@@ -352,6 +377,7 @@ impl ComponentKind {
             ComponentKind::AirServiceUnit => "FRL",
             ComponentKind::PneuValve32 => "Distributeur\n3/2",
             ComponentKind::PneuValve52 => "Distributeur\n5/2",
+            ComponentKind::PneuValve53 => "Distributeur\n5/3",
             ComponentKind::PneuFlowRestrictor => "Réducteur\nde débit",
             ComponentKind::PneuThrottle => "Étrangleur",
             ComponentKind::PneuSingleActingCylinder => "Vérin\nsimple effet",
@@ -359,6 +385,10 @@ impl ComponentKind {
             ComponentKind::ShuttleValve => "Cellule\nOU",
             ComponentKind::TwoPressureValve => "Cellule\nET",
             ComponentKind::Silencer => "Silencieux",
+            ComponentKind::AirTank => "Réservoir\nd'air",
+            ComponentKind::QuickExhaust => "Échappement\nrapide",
+            ComponentKind::VacuumGenerator => "Générateur\nde vide",
+            ComponentKind::SuctionCup => "Ventouse",
         }
     }
 
@@ -391,7 +421,7 @@ impl ComponentKind {
             ComponentKind::Wattmeter => "W",
             ComponentKind::AirSource => "SA",
             ComponentKind::AirServiceUnit => "FRL",
-            ComponentKind::PneuValve32 | ComponentKind::PneuValve52 => "DIS",
+            ComponentKind::PneuValve32 | ComponentKind::PneuValve52 | ComponentKind::PneuValve53 => "DIS",
             ComponentKind::PneuFlowRestrictor => "RDU",
             ComponentKind::PneuThrottle => "ETR",
             ComponentKind::PneuSingleActingCylinder => "VSE",
@@ -399,6 +429,10 @@ impl ComponentKind {
             ComponentKind::ShuttleValve => "OU",
             ComponentKind::TwoPressureValve => "ET",
             ComponentKind::Silencer => "SIL",
+            ComponentKind::AirTank => "RES",
+            ComponentKind::QuickExhaust => "SER",
+            ComponentKind::VacuumGenerator => "GV",
+            ComponentKind::SuctionCup => "VEN",
         }
     }
 
@@ -433,9 +467,11 @@ impl ComponentKind {
             K::PressureGauge | K::FlowMeter | K::Tachometer | K::Wattmeter => Family::Measurement,
             K::AirSource => Family::Sources,
             K::AirServiceUnit => Family::Conditioning,
-            K::PneuValve32 | K::PneuValve52 => Family::Distribution,
-            K::PneuFlowRestrictor | K::PneuThrottle => Family::Flow,
-            K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => Family::Actuators,
+            K::PneuValve32 | K::PneuValve52 | K::PneuValve53 => Family::Distribution,
+            K::PneuFlowRestrictor | K::PneuThrottle | K::QuickExhaust => Family::Flow,
+            K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder | K::SuctionCup => Family::Actuators,
+            K::VacuumGenerator => Family::Sources,
+            K::AirTank => Family::Conditioning,
             K::ShuttleValve | K::TwoPressureValve => Family::Logic,
             K::Silencer => Family::Conditioning,
         }
@@ -473,7 +509,10 @@ impl ComponentKind {
             K::Silencer => AIR_ONE_PORT,
             K::AirServiceUnit | K::PneuFlowRestrictor | K::PneuThrottle => AIR_INLINE_PORTS,
             K::PneuValve32 => PNEU_VALVE32_PORTS,
-            K::PneuValve52 => PNEU_VALVE52_PORTS,
+            K::PneuValve52 | K::PneuValve53 => PNEU_VALVE52_PORTS,
+            K::AirTank | K::SuctionCup => AIR_ONE_PORT,
+            K::QuickExhaust => QUICK_EXHAUST_PORTS,
+            K::VacuumGenerator => VACUUM_PORTS,
             K::PneuDoubleActingCylinder => PNEU_CYLINDER_PORTS,
             K::PneuSingleActingCylinder => PNEU_SINGLE_ACTING_PORTS,
             K::ShuttleValve | K::TwoPressureValve => LOGIC_PORTS,
@@ -591,6 +630,18 @@ impl ComponentKind {
                 actuated: false,
                 controls: ControlPreset::PushButtonSpring.controls(false),
                 cam: None,
+            },
+            K::PneuValve53 => Params::PneuValve53 {
+                center: PneuCenter::Closed,
+                position: ValvePosition::Center,
+                controls: ControlPreset::PushButtonSpring.controls(true),
+            },
+            K::AirTank => Params::AirTank { volume_l: 1.0 },
+            K::QuickExhaust => Params::QuickExhaust,
+            K::VacuumGenerator => Params::VacuumGenerator,
+            K::SuctionCup => Params::SuctionCup {
+                diameter_mm: 40.0,
+                load_mass_kg: 2.0,
             },
             K::PneuFlowRestrictor => Params::PneuFlowRestrictor { section_mm2: 1.0 },
             K::PneuThrottle => Params::PneuThrottle { section_mm2: 1.0 },
@@ -714,6 +765,31 @@ impl Command {
     }
 }
 
+/// Position centrale d'un distributeur pneumatique 5/3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PneuCenter {
+    /// Les cinq orifices obturés : le vérin s'arrête et reste en pression.
+    #[default]
+    Closed,
+    /// 2 et 4 à l'échappement, 1 obturé : le vérin est libre.
+    Exhaust,
+    /// 1 vers 2 et 4, échappements obturés : pression des deux côtés.
+    Pressure,
+}
+
+impl PneuCenter {
+    pub const ALL: [PneuCenter; 3] = [PneuCenter::Closed, PneuCenter::Exhaust, PneuCenter::Pressure];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PneuCenter::Closed => "fermé",
+            PneuCenter::Exhaust => "à l'échappement",
+            PneuCenter::Pressure => "sous pression",
+        }
+    }
+}
+
 /// Un côté de distributeur : une commande et, éventuellement, un ressort.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Side {
@@ -766,6 +842,10 @@ pub struct Cam {
     pub cylinder: ComponentId,
     /// Vrai : actionné tige sortie (a1) ; faux : tige rentrée (a0).
     pub extended: bool,
+    /// Galet escamotable : actionné seulement quand la tige va vers lui
+    /// (impulsion au passage), pas quand elle repart ni à l'arrêt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_way: bool,
 }
 
 /// Commandes types proposées dans les propriétés d'un distributeur.
@@ -797,7 +877,13 @@ impl ControlPreset {
 
     /// Commandes types proposées pour un distributeur de cette nature.
     pub fn for_kind(kind: ComponentKind) -> &'static [ControlPreset] {
-        if kind.in_workspace(Workspace::Pneumatic) {
+        if kind == ComponentKind::PneuValve53 {
+            &[
+                ControlPreset::PushButtonSpring,
+                ControlPreset::Levers,
+                ControlPreset::PilotSpring,
+            ]
+        } else if kind.in_workspace(Workspace::Pneumatic) {
             &[
                 ControlPreset::PushButtonSpring,
                 ControlPreset::Levers,
@@ -820,7 +906,8 @@ impl ControlPreset {
             (ControlPreset::PushButtonSpring, false) => "bouton-poussoir, rappel par ressort",
             (ControlPreset::PushButtonSpring, true) => "boutons-poussoirs, centrage par ressorts",
             (ControlPreset::Bistable, _) => "bistable : deux boutons-poussoirs",
-            (ControlPreset::PilotSpring, _) => "pilotage pneumatique, rappel par ressort",
+            (ControlPreset::PilotSpring, false) => "pilotage pneumatique, rappel par ressort",
+            (ControlPreset::PilotSpring, true) => "pilotages pneumatiques, centrage par ressorts",
             (ControlPreset::DoublePilot, _) => "bistable : double pilotage pneumatique",
         }
     }
@@ -844,9 +931,13 @@ impl ControlPreset {
                 left: side(Command::PushButton, false),
                 right: side(Command::PushButton, false),
             },
-            (ControlPreset::PilotSpring, _) => Controls {
+            (ControlPreset::PilotSpring, false) => Controls {
                 left: side(Command::Pilot, false),
                 right: side(Command::None, true),
+            },
+            (ControlPreset::PilotSpring, true) => Controls {
+                left: side(Command::Pilot, true),
+                right: side(Command::Pilot, true),
             },
             (ControlPreset::DoublePilot, _) => Controls {
                 left: side(Command::Pilot, false),
@@ -1016,6 +1107,28 @@ pub enum Params {
     PneuFlowRestrictor {
         section_mm2: f64,
     },
+    /// Distributeur 5/3 : centre fermé, à l'échappement ou sous pression.
+    #[serde(rename = "pneu_valve53")]
+    PneuValve53 {
+        center: PneuCenter,
+        position: ValvePosition,
+        controls: Controls,
+    },
+    /// Réservoir d'air : volume ajouté au nœud où il est raccordé.
+    AirTank {
+        volume_l: f64,
+    },
+    /// Soupape d'échappement rapide : 1 → 2 vers le vérin, 2 → 3 à l'air
+    /// libre dès que l'alimentation tombe.
+    QuickExhaust,
+    /// Générateur de vide à effet venturi : 1 alimentation, 2 vide, 3
+    /// échappement.
+    VacuumGenerator,
+    /// Ventouse qui tient une pièce de `load_mass_kg` par le vide.
+    SuctionCup {
+        diameter_mm: f64,
+        load_mass_kg: f64,
+    },
     /// Étrangleur pneumatique, réglable, sans clapet (les deux sens).
     PneuThrottle {
         section_mm2: f64,
@@ -1099,6 +1212,11 @@ impl Params {
             Params::PneuValve32 { .. } => K::PneuValve32,
             Params::PneuValve52 { .. } => K::PneuValve52,
             Params::PneuFlowRestrictor { .. } => K::PneuFlowRestrictor,
+            Params::PneuValve53 { .. } => K::PneuValve53,
+            Params::AirTank { .. } => K::AirTank,
+            Params::QuickExhaust => K::QuickExhaust,
+            Params::VacuumGenerator => K::VacuumGenerator,
+            Params::SuctionCup { .. } => K::SuctionCup,
             Params::PneuThrottle { .. } => K::PneuThrottle,
             Params::PneuSingleActingCylinder { .. } => K::PneuSingleActingCylinder,
             Params::PneuDoubleActingCylinder { .. } => K::PneuDoubleActingCylinder,
@@ -1114,10 +1232,12 @@ impl Params {
     pub fn has_port(&self, id: &str) -> bool {
         let pilot = |side: &Side| side.command == Command::Pilot;
         match (self, id) {
-            (Params::PneuValve32 { controls, .. }, "12") | (Params::PneuValve52 { controls, .. }, "14") => {
+            (Params::PneuValve32 { controls, .. }, "12")
+            | (Params::PneuValve52 { controls, .. } | Params::PneuValve53 { controls, .. }, "14") => {
                 pilot(&controls.left)
             }
-            (Params::PneuValve32 { controls, .. }, "10") | (Params::PneuValve52 { controls, .. }, "12") => {
+            (Params::PneuValve32 { controls, .. }, "10")
+            | (Params::PneuValve52 { controls, .. } | Params::PneuValve53 { controls, .. }, "12") => {
                 pilot(&controls.right)
             }
             _ => self.kind().port(id).is_some(),
@@ -1129,9 +1249,9 @@ impl Params {
     pub fn is_automatic(&self) -> bool {
         let auto = |s: &Side| matches!(s.command, Command::Pilot | Command::Roller);
         match self {
-            Params::PneuValve32 { controls, .. } | Params::PneuValve52 { controls, .. } => {
-                auto(&controls.left) || auto(&controls.right)
-            }
+            Params::PneuValve32 { controls, .. }
+            | Params::PneuValve52 { controls, .. }
+            | Params::PneuValve53 { controls, .. } => auto(&controls.left) || auto(&controls.right),
             _ => false,
         }
     }
@@ -1155,7 +1275,7 @@ impl Params {
     pub fn pilot_ports(&self) -> Option<(&'static str, &'static str)> {
         match self {
             Params::PneuValve32 { .. } => Some(("12", "10")),
-            Params::PneuValve52 { .. } => Some(("14", "12")),
+            Params::PneuValve52 { .. } | Params::PneuValve53 { .. } => Some(("14", "12")),
             _ => None,
         }
     }
@@ -1217,6 +1337,14 @@ impl Params {
             Params::AirServiceUnit { set_pressure_bar } => {
                 vec![field("Pression réglée", "bar", set_pressure_bar, 0.5, 10.0)]
             }
+            Params::AirTank { volume_l } => vec![field("Volume", "L", volume_l, 0.01, 100.0)],
+            Params::SuctionCup {
+                diameter_mm,
+                load_mass_kg,
+            } => vec![
+                field("Diamètre", "mm", diameter_mm, 5.0, 300.0),
+                field("Masse de la pièce", "kg", load_mass_kg, 0.0, 200.0),
+            ],
             Params::PneuFlowRestrictor { section_mm2 } | Params::PneuThrottle { section_mm2 } => {
                 vec![field("Section d'étranglement", "mm²", section_mm2, 0.01, 20.0)]
             }
@@ -1315,6 +1443,9 @@ impl Params {
             | Params::Valve43 { .. }
             | Params::PneuValve32 { .. }
             | Params::PneuValve52 { .. }
+            | Params::PneuValve53 { .. }
+            | Params::QuickExhaust
+            | Params::VacuumGenerator
             | Params::ShuttleValve
             | Params::TwoPressureValve
             | Params::Silencer => Vec::new(),
@@ -1329,7 +1460,8 @@ impl Params {
             | Params::Valve42 { controls, .. }
             | Params::Valve43 { controls, .. }
             | Params::PneuValve32 { controls, .. }
-            | Params::PneuValve52 { controls, .. } => Some(controls),
+            | Params::PneuValve52 { controls, .. }
+            | Params::PneuValve53 { controls, .. } => Some(controls),
             _ => None,
         }
     }
@@ -1341,7 +1473,8 @@ impl Params {
             | Params::Valve42 { controls, .. }
             | Params::Valve43 { controls, .. }
             | Params::PneuValve32 { controls, .. }
-            | Params::PneuValve52 { controls, .. } => Some(controls),
+            | Params::PneuValve52 { controls, .. }
+            | Params::PneuValve53 { controls, .. } => Some(controls),
             _ => None,
         }
     }
@@ -1349,7 +1482,7 @@ impl Params {
     /// Nombre de cases d'un distributeur.
     pub fn cell_count(&self) -> Option<usize> {
         match self {
-            Params::Valve43 { .. } => Some(3),
+            Params::Valve43 { .. } | Params::PneuValve53 { .. } => Some(3),
             Params::Valve22 { .. }
             | Params::Valve32 { .. }
             | Params::Valve42 { .. }
@@ -1402,7 +1535,9 @@ impl Params {
     /// Case active d'un distributeur (0 = la plus à gauche).
     pub fn active_cell(&self) -> Option<usize> {
         match self {
-            Params::Valve43 { position, .. } => ValvePosition::ALL.iter().position(|p| p == position),
+            Params::Valve43 { position, .. } | Params::PneuValve53 { position, .. } => {
+                ValvePosition::ALL.iter().position(|p| p == position)
+            }
             Params::Valve22 { actuated, .. }
             | Params::Valve32 { actuated, .. }
             | Params::Valve42 { actuated, .. }
@@ -1416,7 +1551,7 @@ impl Params {
     pub fn set_cell(&mut self, cell: usize) -> bool {
         let before = self.active_cell();
         match self {
-            Params::Valve43 { position, .. } => {
+            Params::Valve43 { position, .. } | Params::PneuValve53 { position, .. } => {
                 if let Some(p) = ValvePosition::ALL.get(cell) {
                     *position = *p;
                 }

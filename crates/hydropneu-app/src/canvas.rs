@@ -472,6 +472,25 @@ fn paint_instrument_values(
                 let w = run.engine.power_w(&doc.circuit, c.id).unwrap_or(0.0);
                 (format!("{} W", fr(w, 0)), pal.accent)
             }
+            ComponentKind::SuctionCup => {
+                let Params::SuctionCup {
+                    diameter_mm,
+                    load_mass_kg,
+                } = c.params
+                else {
+                    continue;
+                };
+                let bar = run.pressure(&doc.circuit, &PortRef::new(c.id, "port"));
+                let force = (-bar).max(0.0) * 1.0e5 * hydropneu_core::calc::disc_area_cm2(diameter_mm) * 1.0e-4;
+                let holds = force > load_mass_kg * hydropneu_core::units::GRAVITY;
+                let text = format!(
+                    "{} bar · {} N · {}",
+                    fr(bar, 2),
+                    fr(force, 0),
+                    if holds { "tient" } else { "lâche" }
+                );
+                (text, if holds { pal.accent } else { pal.error })
+            }
             ComponentKind::Tachometer => {
                 let text = match c.params {
                     Params::Tachometer { shaft: Some(shaft) } => run

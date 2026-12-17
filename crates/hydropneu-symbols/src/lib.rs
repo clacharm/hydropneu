@@ -8,8 +8,8 @@
 pub mod svg;
 
 use hydropneu_core::{
-    Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, Rotation, Side, ValveCenter,
-    ValvePosition, Workspace,
+    Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, PneuCenter, Rotation, Side,
+    ValveCenter, ValvePosition, Workspace,
 };
 
 /// Point dans le repère local, en pas de grille.
@@ -555,10 +555,15 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             normally_open,
             actuated,
             controls: c,
-            ..
+            cam,
         } => {
             valve32_cells(*normally_open, *actuated, &mut out);
             air_controls(c, &mut out);
+            // Galet escamotable : levier articulé, marqué d'un trait oblique
+            // sur la tige du galet.
+            if cam.is_some_and(|k| k.one_way) && c.left.command == Command::Roller {
+                out.push(seg([-6.3, 0.8], [-7.1, -0.8], Line::Normal));
+            }
         }
         Params::PneuValve52 {
             actuated, controls: c, ..
@@ -575,6 +580,111 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             arrow([-1.0, -1.6], [-1.0, 1.6], Line::Normal, &mut out);
             blocked(-5.0, 2.0, &mut out);
             air_controls(c, &mut out);
+        }
+        Params::PneuValve53 {
+            center,
+            position,
+            controls: c,
+        } => {
+            for (x0, p) in [-9.0, -3.0, 3.0].into_iter().zip(ValvePosition::ALL) {
+                out.push(cell(x0, p == *position));
+            }
+            // Gauche : 1→4, 2→3, 5 obturé ; droite : 1→2, 4→5, 3 obturé.
+            arrow([-6.0, 1.6], [-8.0, -1.6], Line::Normal, &mut out);
+            arrow([-4.0, -1.6], [-4.0, 1.6], Line::Normal, &mut out);
+            blocked(-8.0, 2.0, &mut out);
+            arrow([6.0, 1.6], [8.0, -1.6], Line::Normal, &mut out);
+            arrow([4.0, -1.6], [4.0, 1.6], Line::Normal, &mut out);
+            blocked(8.0, 2.0, &mut out);
+            // Centre : 4 (-2, -2), 2 (2, -2), 5 (-2, 2), 1 (0, 2), 3 (2, 2).
+            match center {
+                PneuCenter::Closed => {
+                    for (x, edge) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (0.0, 2.0), (2.0, 2.0)] {
+                        blocked(x, edge, &mut out);
+                    }
+                }
+                PneuCenter::Exhaust => {
+                    arrow([-2.0, -1.6], [-2.0, 1.6], Line::Normal, &mut out);
+                    arrow([2.0, -1.6], [2.0, 1.6], Line::Normal, &mut out);
+                    blocked(0.0, 2.0, &mut out);
+                }
+                PneuCenter::Pressure => {
+                    arrow([0.0, 1.6], [-2.0, -1.6], Line::Normal, &mut out);
+                    arrow([0.0, 1.6], [2.0, -1.6], Line::Normal, &mut out);
+                    blocked(-2.0, 2.0, &mut out);
+                    blocked(2.0, 2.0, &mut out);
+                }
+            }
+            side(c.left, -9.0, -1.0, true, &mut out);
+            side(c.right, 9.0, 1.0, true, &mut out);
+        }
+        Params::AirTank { .. } => {
+            // Réservoir couché, orifice dessus.
+            out.push(seg([0.0, -3.0], [0.0, -1.6], Line::Normal));
+            let mut pts = arc(
+                [-1.6, 0.0],
+                1.6,
+                std::f32::consts::FRAC_PI_2,
+                1.5 * std::f32::consts::PI,
+            );
+            pts.extend(arc(
+                [1.6, 0.0],
+                1.6,
+                -std::f32::consts::FRAC_PI_2,
+                std::f32::consts::FRAC_PI_2,
+            ));
+            out.push(Prim::Polyline {
+                pts,
+                closed: true,
+                line: Line::Normal,
+            });
+        }
+        Params::QuickExhaust => {
+            // Boîtier, membrane (bille) au centre ; 2 dessus vers le vérin,
+            // 1 et 3 dessous.
+            out.push(seg([0.0, -3.0], [0.0, -1.2], Line::Normal));
+            out.push(seg([-1.2, 1.2], [-1.2, 3.0], Line::Normal));
+            out.push(seg([1.2, 1.2], [1.2, 3.0], Line::Normal));
+            out.push(rect([-2.0, -1.2], [2.0, 1.2], Line::Normal, Some(Paint::Background)));
+            out.push(polyline(
+                &[[-1.2, 1.2], [-0.5, 0.0], [0.5, 0.0], [1.2, 1.2]],
+                Line::Thin,
+            ));
+            out.push(disc([0.0, -0.4], 0.45, Line::Thin));
+            arrow([0.0, -1.0], [1.0, 0.9], Line::Thin, &mut out);
+        }
+        Params::VacuumGenerator => {
+            // Venturi entre 1 et 3, aspiration 2 au col.
+            out.push(seg([-1.5, 1.5], [-1.5, 3.0], Line::Normal));
+            out.push(seg([1.5, 1.5], [1.5, 3.0], Line::Normal));
+            out.push(seg([0.0, -3.0], [0.0, -1.5], Line::Normal));
+            out.push(rect([-2.5, -1.5], [2.5, 1.5], Line::Normal, Some(Paint::Background)));
+            out.push(polyline(
+                &[[-1.5, 1.5], [-1.5, 0.6], [0.0, 0.15], [1.5, 0.6], [1.5, 1.5]],
+                Line::Thin,
+            ));
+            out.push(polyline(
+                &[[-2.0, 1.5], [-2.0, 0.1], [0.0, -0.45], [2.0, 0.1], [2.0, 1.5]],
+                Line::Thin,
+            ));
+            out.push(seg([0.0, -0.45], [0.0, -1.5], Line::Thin));
+            open_triangle([0.0, -0.9], -1.5, &mut out);
+        }
+        Params::SuctionCup { .. } => {
+            // Cloche ouverte vers le bas, pièce dessous.
+            out.push(seg([0.0, -3.0], [0.0, -1.2], Line::Normal));
+            out.push(polyline(
+                &[
+                    [-0.5, -1.2],
+                    [-0.5, -0.4],
+                    [-2.0, 0.8],
+                    [2.0, 0.8],
+                    [0.5, -0.4],
+                    [0.5, -1.2],
+                ],
+                Line::Normal,
+            ));
+            out.push(rect([-2.5, 1.0], [2.5, 2.0], Line::Thin, Some(Paint::Background)));
         }
         Params::AirSource { .. } => {
             out.push(seg([0.0, -3.0], [0.0, -1.6], Line::Normal));
@@ -780,7 +890,9 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             .controls()
             .filter(|_| params.kind().in_workspace(Workspace::Pneumatic))
         {
-            for (sd, x) in [(c.left, -6.0 - COMMAND_W), (c.right, 6.0 + COMMAND_W)] {
+            let cs = cells(params.kind());
+            let (left, right) = (cs[0] - COMMAND_W, cs[cs.len() - 1] + 6.0 + COMMAND_W);
+            for (sd, x) in [(c.left, left), (c.right, right)] {
                 if sd.command == Command::Pilot {
                     out.push(seg([x, 0.0], [x + dynamic.valve_shift, 0.0], Line::Dashed));
                 }
@@ -846,6 +958,7 @@ fn cells(kind: ComponentKind) -> &'static [f32] {
         | ComponentKind::Valve42
         | ComponentKind::PneuValve32
         | ComponentKind::PneuValve52 => &[-6.0, 0.0],
+        ComponentKind::PneuValve53 => &[-9.0, -3.0, 3.0],
         _ => &[],
     }
 }
@@ -979,6 +1092,19 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
         (K::PneuValve52, "5") => [1.0, 2.0],
         (K::PneuValve52, "1") => [3.0, 2.0],
         (K::PneuValve52, "3") => [5.0, 2.0],
+        (K::PneuValve53, "14") => [-12.0, 0.0],
+        (K::PneuValve53, "12") => [12.0, 0.0],
+        (K::PneuValve53, "4") => [-2.0, -2.0],
+        (K::PneuValve53, "2") => [2.0, -2.0],
+        (K::PneuValve53, "5") => [-2.0, 2.0],
+        (K::PneuValve53, "1") => [0.0, 2.0],
+        (K::PneuValve53, "3") => [2.0, 2.0],
+        (K::AirTank | K::SuctionCup, "port") => [0.0, -3.0],
+        (K::QuickExhaust, "2") | (K::VacuumGenerator, "2") => [0.0, -3.0],
+        (K::QuickExhaust, "1") => [-1.2, 3.0],
+        (K::QuickExhaust, "3") => [1.2, 3.0],
+        (K::VacuumGenerator, "1") => [-1.5, 3.0],
+        (K::VacuumGenerator, "3") => [1.5, 3.0],
         (K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder, "cap") => [2.0, 7.0],
         (K::PneuDoubleActingCylinder, "rod") => [2.0, -7.0],
         (K::ShuttleValve | K::TwoPressureValve, "a") => [-3.0, 0.0],
@@ -1016,6 +1142,11 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::AirServiceUnit => [-2.0, -3.0, 4.2, 3.0],
         K::PneuValve32 | K::PneuValve52 => [-9.0, -2.0, 9.0, 3.6],
         K::PneuFlowRestrictor => [-1.6, -3.0, 4.1, 3.0],
+        K::PneuValve53 => [-12.0, -2.0, 12.0, 3.6],
+        K::AirTank => [-3.2, -3.0, 3.2, 1.6],
+        K::QuickExhaust => [-2.0, -3.0, 2.0, 3.0],
+        K::VacuumGenerator => [-2.5, -3.0, 2.5, 3.0],
+        K::SuctionCup => [-2.5, -3.0, 2.5, 2.0],
         K::PneuThrottle => [-1.6, -3.0, 1.6, 3.0],
         K::Tachometer => [-1.8, -1.8, 1.8, 2.8],
         K::Wattmeter => [-1.8, -3.0, 1.8, 3.0],
@@ -1056,7 +1187,7 @@ pub fn port_axis(kind: ComponentKind, port: &str, rotation: Rotation) -> Option<
             _,
         ) => Axis::Horizontal,
         (K::PilotCheckValve, "X") => Axis::Horizontal,
-        (K::PneuValve32, "12" | "10") | (K::PneuValve52, "14" | "12") => Axis::Horizontal,
+        (K::PneuValve32, "12" | "10") | (K::PneuValve52 | K::PneuValve53, "14" | "12") => Axis::Horizontal,
         (K::ShuttleValve | K::TwoPressureValve, "a" | "b") => Axis::Horizontal,
         _ => Axis::Vertical,
     };
@@ -1419,6 +1550,7 @@ mod tests {
             K::Valve22,
             K::PneuValve32,
             K::PneuValve52,
+            K::PneuValve53,
         ] {
             let mut params = kind.default_params();
             let n = cells(kind).len();
