@@ -81,7 +81,7 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
         .circuit
         .components
         .iter()
-        .filter(|c| matches!(c.kind(), ComponentKind::PressureGauge | ComponentKind::FlowMeter))
+        .filter(|c| c.kind().family() == hydropneu_core::Family::Measurement)
         .collect();
     CollapsingHeader::new(format!("◔  Mesures ({})", instruments.len()))
         .id_salt("hp_mesures")
@@ -89,7 +89,7 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
             if instruments.is_empty() {
                 ui.label(dim(
                     pal,
-                    "Aucun appareil : manomètre et débitmètre dans l'onglet Mesures.",
+                    "Aucun appareil : manomètre, débitmètre, wattmètre, tachymètre dans l'onglet Mesures.",
                 ));
             }
             for c in instruments {
@@ -107,6 +107,24 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
 fn port_name(circuit: &Circuit, r: &PortRef) -> String {
     let tag = circuit.component(r.component).map_or("?", |c| c.tag.as_str());
     format!("{tag}.{}", r.port)
+}
+
+/// Composants à arbre qu'un tachymètre peut mesurer : repère et nom.
+pub(crate) fn shafts(circuit: &Circuit) -> Vec<(ComponentId, String)> {
+    circuit
+        .components
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind(),
+                ComponentKind::HydraulicMotor
+                    | ComponentKind::FixedPump
+                    | ComponentKind::ElectricMotor
+                    | ComponentKind::ThermalEngine
+            )
+        })
+        .map(|c| (c.id, format!("{} — {}", c.tag, c.kind().label())))
+        .collect()
 }
 
 /// Vitesse du moteur qui entraîne une pompe (par l'arbre), ou 1500 tr/min.
@@ -228,6 +246,10 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             }
             lines
         }
+        Params::Tachometer { shaft } => vec![match shaft.and_then(|s| circuit.component(s)) {
+            Some(s) => format!("Mesure l'arbre de {} ({})", s.tag, s.kind().label().to_lowercase()),
+            None => "Aucun arbre mesuré : le choisir ci-dessous".to_owned(),
+        }],
         Params::PneuValve32 { .. } | Params::PneuValve52 { .. } => c
             .params
             .cam()
@@ -328,8 +350,31 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         })
         .map(|c| (c.id, c.tag.clone()))
         .collect();
+    let shafts = shafts(&doc.circuit);
     if let Some(comp) = doc.circuit.component_mut(id) {
         valve_ui(ui, pal, &mut comp.params, &cylinders, &mut edited, &mut changed);
+        if let Params::Tachometer { shaft } = &mut comp.params {
+            section(ui, pal, "Arbre mesuré");
+            let name = |s: Option<ComponentId>| {
+                s.and_then(|s| shafts.iter().find(|x| x.0 == s))
+                    .map_or("aucun".to_owned(), |x| x.1.clone())
+            };
+            egui::ComboBox::from_id_salt("hp_tachymetre")
+                .width(200.0)
+                .selected_text(name(*shaft))
+                .show_ui(ui, |ui| {
+                    edited |= ui.selectable_value(shaft, None, "aucun").changed();
+                    for (sid, label) in &shafts {
+                        edited |= ui.selectable_value(shaft, Some(*sid), label).changed();
+                    }
+                });
+            if shafts.is_empty() {
+                ui.label(dim(
+                    pal,
+                    "Aucun composant tournant : pompe, moteur électrique ou hydraulique.",
+                ));
+            }
+        }
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");

@@ -4,7 +4,7 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, PortDomain, PortRef};
+use hydropneu_core::{Component, ComponentId, ComponentKind, Connection, GridPos, Params, PortDomain, PortRef};
 use hydropneu_symbols::{self as sym, Dynamic, Line, Paint, Prim, V};
 use hydropneu_ui::Palette;
 
@@ -467,6 +467,20 @@ fn paint_instrument_values(
                     .flow_lpm(&doc.circuit, &PortRef::new(c.id, "in"))
                     .unwrap_or(0.0);
                 (format!("{} L/min", fr(q, 2)), pal.accent)
+            }
+            ComponentKind::Wattmeter => {
+                let w = run.engine.power_w(&doc.circuit, c.id).unwrap_or(0.0);
+                (format!("{} W", fr(w, 0)), pal.accent)
+            }
+            ComponentKind::Tachometer => {
+                let text = match c.params {
+                    Params::Tachometer { shaft: Some(shaft) } => run
+                        .engine
+                        .shaft_speed_rpm(shaft)
+                        .map_or("—".to_owned(), |n| format!("{} tr/min", fr(n, 0))),
+                    _ => "arbre ?".to_owned(),
+                };
+                (text, pal.accent)
             }
             _ => continue,
         };

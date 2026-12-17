@@ -35,11 +35,14 @@ pub enum ComponentKind {
     Tee,
     PressureGauge,
     FlowMeter,
+    Tachometer,
+    Wattmeter,
     AirSource,
     AirServiceUnit,
     PneuValve32,
     PneuValve52,
     PneuFlowRestrictor,
+    PneuThrottle,
     PneuSingleActingCylinder,
     PneuDoubleActingCylinder,
     ShuttleValve,
@@ -231,7 +234,7 @@ const PNEU_SINGLE_ACTING_PORTS: &[PortSpec] = &[air("cap", "chambre côté fond"
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 35] = [
+    pub const ALL: [ComponentKind; 38] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -257,11 +260,14 @@ impl ComponentKind {
         ComponentKind::Tee,
         ComponentKind::PressureGauge,
         ComponentKind::FlowMeter,
+        ComponentKind::Tachometer,
+        ComponentKind::Wattmeter,
         ComponentKind::AirSource,
         ComponentKind::AirServiceUnit,
         ComponentKind::PneuValve32,
         ComponentKind::PneuValve52,
         ComponentKind::PneuFlowRestrictor,
+        ComponentKind::PneuThrottle,
         ComponentKind::ShuttleValve,
         ComponentKind::TwoPressureValve,
         ComponentKind::PneuDoubleActingCylinder,
@@ -296,11 +302,14 @@ impl ComponentKind {
             ComponentKind::Tee => "Raccord en T",
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
+            ComponentKind::Tachometer => "Tachymètre",
+            ComponentKind::Wattmeter => "Wattmètre hydraulique",
             ComponentKind::AirSource => "Source d'air comprimé",
             ComponentKind::AirServiceUnit => "Unité de conditionnement (FRL)",
             ComponentKind::PneuValve32 => "Distributeur pneumatique 3/2",
             ComponentKind::PneuValve52 => "Distributeur pneumatique 5/2",
             ComponentKind::PneuFlowRestrictor => "Réducteur de débit unidirectionnel",
+            ComponentKind::PneuThrottle => "Étrangleur bidirectionnel",
             ComponentKind::PneuSingleActingCylinder => "Vérin pneumatique simple effet",
             ComponentKind::PneuDoubleActingCylinder => "Vérin pneumatique double effet",
             ComponentKind::ShuttleValve => "Cellule OU (sélecteur de circuit)",
@@ -337,11 +346,14 @@ impl ComponentKind {
             ComponentKind::Tee => "Raccord T",
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
+            ComponentKind::Tachometer => "Tachymètre",
+            ComponentKind::Wattmeter => "Wattmètre",
             ComponentKind::AirSource => "Source\nd'air",
             ComponentKind::AirServiceUnit => "FRL",
             ComponentKind::PneuValve32 => "Distributeur\n3/2",
             ComponentKind::PneuValve52 => "Distributeur\n5/2",
             ComponentKind::PneuFlowRestrictor => "Réducteur\nde débit",
+            ComponentKind::PneuThrottle => "Étrangleur",
             ComponentKind::PneuSingleActingCylinder => "Vérin\nsimple effet",
             ComponentKind::PneuDoubleActingCylinder => "Vérin\ndouble effet",
             ComponentKind::ShuttleValve => "Cellule\nOU",
@@ -375,10 +387,13 @@ impl ComponentKind {
             ComponentKind::Tee => "T",
             ComponentKind::PressureGauge => "MA",
             ComponentKind::FlowMeter => "DB",
+            ComponentKind::Tachometer => "TA",
+            ComponentKind::Wattmeter => "W",
             ComponentKind::AirSource => "SA",
             ComponentKind::AirServiceUnit => "FRL",
             ComponentKind::PneuValve32 | ComponentKind::PneuValve52 => "DIS",
             ComponentKind::PneuFlowRestrictor => "RDU",
+            ComponentKind::PneuThrottle => "ETR",
             ComponentKind::PneuSingleActingCylinder => "VSE",
             ComponentKind::PneuDoubleActingCylinder => "VDE",
             ComponentKind::ShuttleValve => "OU",
@@ -415,11 +430,11 @@ impl ComponentKind {
             }
             K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
             K::Tee => Family::Fittings,
-            K::PressureGauge | K::FlowMeter => Family::Measurement,
+            K::PressureGauge | K::FlowMeter | K::Tachometer | K::Wattmeter => Family::Measurement,
             K::AirSource => Family::Sources,
             K::AirServiceUnit => Family::Conditioning,
             K::PneuValve32 | K::PneuValve52 => Family::Distribution,
-            K::PneuFlowRestrictor => Family::Flow,
+            K::PneuFlowRestrictor | K::PneuThrottle => Family::Flow,
             K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => Family::Actuators,
             K::ShuttleValve | K::TwoPressureValve => Family::Logic,
             K::Silencer => Family::Conditioning,
@@ -450,10 +465,13 @@ impl ComponentKind {
             | K::FlowRegulator
             | K::Filter => INLINE_PORTS,
             K::FlowMeter => FLOW_METER_PORTS,
+            // Le tachymètre désigne l'arbre mesuré dans ses propriétés.
+            K::Tachometer => &[],
+            K::Wattmeter => INLINE_PORTS,
             K::Tee => TEE_PORTS,
             K::AirSource => AIR_SOURCE_PORTS,
             K::Silencer => AIR_ONE_PORT,
-            K::AirServiceUnit | K::PneuFlowRestrictor => AIR_INLINE_PORTS,
+            K::AirServiceUnit | K::PneuFlowRestrictor | K::PneuThrottle => AIR_INLINE_PORTS,
             K::PneuValve32 => PNEU_VALVE32_PORTS,
             K::PneuValve52 => PNEU_VALVE52_PORTS,
             K::PneuDoubleActingCylinder => PNEU_CYLINDER_PORTS,
@@ -559,6 +577,8 @@ impl ComponentKind {
             K::Tee => Params::Tee,
             K::PressureGauge => Params::PressureGauge,
             K::FlowMeter => Params::FlowMeter,
+            K::Tachometer => Params::Tachometer { shaft: None },
+            K::Wattmeter => Params::Wattmeter,
             K::AirSource => Params::AirSource { pressure_bar: 7.0 },
             K::AirServiceUnit => Params::AirServiceUnit { set_pressure_bar: 6.0 },
             K::PneuValve32 => Params::PneuValve32 {
@@ -573,6 +593,7 @@ impl ComponentKind {
                 cam: None,
             },
             K::PneuFlowRestrictor => Params::PneuFlowRestrictor { section_mm2: 1.0 },
+            K::PneuThrottle => Params::PneuThrottle { section_mm2: 1.0 },
             K::PneuSingleActingCylinder => Params::PneuSingleActingCylinder {
                 piston_diameter_mm: 20.0,
                 rod_diameter_mm: 8.0,
@@ -957,6 +978,14 @@ pub enum Params {
     PressureGauge,
     /// Débitmètre en ligne : affiche le débit qui le traverse (entrée → sortie).
     FlowMeter,
+    /// Tachymètre : vitesse de rotation de l'arbre d'un composant (pompe,
+    /// moteur), désigné dans ses propriétés.
+    Tachometer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shaft: Option<ComponentId>,
+    },
+    /// Wattmètre hydraulique en ligne : puissance p · Q qui le traverse.
+    Wattmeter,
     /// Réseau d'air comprimé : pression relative maintenue à la sortie.
     AirSource {
         pressure_bar: f64,
@@ -985,6 +1014,10 @@ pub enum Params {
     },
     /// Étranglement réglable, clapet libre de la sortie vers l'entrée.
     PneuFlowRestrictor {
+        section_mm2: f64,
+    },
+    /// Étrangleur pneumatique, réglable, sans clapet (les deux sens).
+    PneuThrottle {
         section_mm2: f64,
     },
     PneuSingleActingCylinder {
@@ -1059,11 +1092,14 @@ impl Params {
             Params::Tee => K::Tee,
             Params::PressureGauge => K::PressureGauge,
             Params::FlowMeter => K::FlowMeter,
+            Params::Tachometer { .. } => K::Tachometer,
+            Params::Wattmeter => K::Wattmeter,
             Params::AirSource { .. } => K::AirSource,
             Params::AirServiceUnit { .. } => K::AirServiceUnit,
             Params::PneuValve32 { .. } => K::PneuValve32,
             Params::PneuValve52 { .. } => K::PneuValve52,
             Params::PneuFlowRestrictor { .. } => K::PneuFlowRestrictor,
+            Params::PneuThrottle { .. } => K::PneuThrottle,
             Params::PneuSingleActingCylinder { .. } => K::PneuSingleActingCylinder,
             Params::PneuDoubleActingCylinder { .. } => K::PneuDoubleActingCylinder,
             Params::ShuttleValve => K::ShuttleValve,
@@ -1181,7 +1217,7 @@ impl Params {
             Params::AirServiceUnit { set_pressure_bar } => {
                 vec![field("Pression réglée", "bar", set_pressure_bar, 0.5, 10.0)]
             }
-            Params::PneuFlowRestrictor { section_mm2 } => {
+            Params::PneuFlowRestrictor { section_mm2 } | Params::PneuThrottle { section_mm2 } => {
                 vec![field("Section d'étranglement", "mm²", section_mm2, 0.01, 20.0)]
             }
             Params::PneuSingleActingCylinder {
@@ -1271,6 +1307,8 @@ impl Params {
             | Params::Tee
             | Params::PressureGauge
             | Params::FlowMeter
+            | Params::Tachometer { .. }
+            | Params::Wattmeter
             | Params::Valve22 { .. }
             | Params::Valve32 { .. }
             | Params::Valve42 { .. }

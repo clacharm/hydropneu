@@ -199,6 +199,7 @@ impl HydroPneuApp {
                     }
                     let selection = doc.is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
                     let measures = ribbon::MeasuresState {
+                        workspace,
                         curves_open: self.curves_open,
                         recorded: doc.and_then(Document::recording).is_some_and(|r| !r.is_empty()),
                     };
@@ -759,7 +760,12 @@ impl HydroPneuApp {
             Action::Insert(kind) => {
                 doc.checkpoint();
                 let pos = canvas::view_center(doc);
-                let id = doc.circuit.add(kind.default_params(), pos);
+                let mut params = kind.default_params();
+                // Un tachymètre mesure d'emblée le premier arbre du montage.
+                if let hydropneu_core::Params::Tachometer { shaft } = &mut params {
+                    *shaft = navigator::shafts(&doc.circuit).first().map(|s| s.0);
+                }
+                let id = doc.circuit.add(params, pos);
                 doc.selection = Some(id);
                 self.status = format!(
                     "{} inséré au centre de la vue : le glisser pour le placer.",
@@ -1101,6 +1107,7 @@ impl eframe::App for HydroPneuApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hydropneu_core::{GridPos, Params, PortRef, ValvePosition};
 
     fn run_frame(app: &mut HydroPneuApp, ctx: &egui::Context) {
         let input = egui::RawInput {
@@ -1347,6 +1354,40 @@ mod tests {
         app.docs[0].run.as_mut().unwrap().running = false;
         app.tab = RibbonTab::Measures;
         app.curves_open = true;
+        // Wattmètre en sortie de pompe et tachymètre sur la pompe.
+        if std::env::var("HYDROPNEU_INSTR").is_ok() {
+            let mut c = crate::recording::tests::with_gauge();
+            let pump = c
+                .components
+                .iter()
+                .find(|x| x.kind() == ComponentKind::FixedPump)
+                .unwrap();
+            let (pump, at) = (pump.id, pump.pos);
+            let out = PortRef::new(pump, "out");
+            let k = c.connections.iter().position(|k| k.a == out || k.b == out).unwrap();
+            let conn = c.connections.remove(k);
+            let other = if conn.a == out { conn.b } else { conn.a };
+            let meter = c.add(Params::Wattmeter, GridPos::new(at.x, at.y - 8));
+            c.connect(out, PortRef::new(meter, "in"), vec![]).unwrap();
+            c.connect(PortRef::new(meter, "out"), other, vec![]).unwrap();
+            let tacho = c.add(Params::Tachometer { shaft: Some(pump) }, GridPos::new(at.x - 8, at.y));
+            app.docs[0] = Document::new(c);
+            app.run(Action::SimStart, &ctx);
+            let doc = &mut app.docs[0];
+            if let Some(Params::Valve43 { position, .. }) = doc
+                .circuit
+                .components
+                .iter_mut()
+                .find(|c| c.kind() == ComponentKind::Valve43)
+                .map(|c| &mut c.params)
+            {
+                *position = ValvePosition::Left;
+            }
+            let run = doc.run.as_mut().unwrap();
+            run.advance(&mut doc.circuit, 3.0).unwrap();
+            run.running = false;
+            doc.selection = Some(tacho);
+        }
         // Montage pneumatique d'exemple n (HYDROPNEU_PNEU=n:t) : 0,5 s de mise
         // en pression, puis t secondes après l'appui sur les boutons.
         if let Ok(spec) = std::env::var("HYDROPNEU_PNEU") {

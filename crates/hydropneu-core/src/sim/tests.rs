@@ -272,3 +272,42 @@ fn instruments_read_without_disturbing_the_circuit() {
         2.0
     ));
 }
+
+#[test]
+fn wattmeter_and_tachometer() {
+    // Wattmètre en sortie de pompe, vérin en butée : tout le débit passe au
+    // limiteur taré à 100 bar, P = 100 bar × 6,9 L/min ≈ 1150 W (§1 : la
+    // puissance au tarage, 1250 W pour 7,5 L/min).
+    let mut c = montage1();
+    let pump = find(&c, K::FixedPump);
+    let valve = find(&c, K::Valve43);
+    let k = c
+        .connections
+        .iter()
+        .position(|k| k.a == PortRef::new(pump, "out") || k.b == PortRef::new(pump, "out"))
+        .unwrap();
+    let other = if c.connections[k].a.component == pump {
+        c.connections[k].b.clone()
+    } else {
+        c.connections[k].a.clone()
+    };
+    let meter = splice(&mut c, PortRef::new(pump, "out"), other, Params::Wattmeter);
+    let tacho = c.add(
+        Params::Tachometer { shaft: Some(pump) },
+        crate::circuit::GridPos::new(0, 0),
+    );
+    assert!(c.issues().is_empty(), "{:?}", c.issues());
+    let _ = valve;
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 1.0).unwrap();
+    let p = sim.pressure_bar(&c, &PortRef::new(meter, "in")).unwrap();
+    let q = sim.flow_lpm(&c, &PortRef::new(meter, "in")).unwrap();
+    let w = sim.power_w(&c, meter).unwrap();
+    assert!(within(w, calc::hydraulic_power_w(p, q), 0.01), "{w} W");
+    assert!(
+        within(w, calc::hydraulic_power_w(100.0, 6.9), 3.0),
+        "{w} W sous {p} bar, {q} L/min"
+    );
+    assert!(within(sim.shaft_speed_rpm(pump).unwrap(), 1500.0, 0.01));
+    assert_eq!(sim.shaft_speed_rpm(tacho), None);
+}

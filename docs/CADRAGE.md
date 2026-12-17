@@ -720,12 +720,17 @@ Réglé le 16/12/2026 :
 8. **Compléter le matériel** (demande du 17/12/2026 : les quatre lots
    ci-dessous, un commit par lot, chacun avec ses tests de validation contre
    le calcul à la main et un rendu vérifié).
-   (a) **Mesures et petits manques** — tachymètre : instrument qui désigne
+   (a) **fait (17/12/2026)** **Mesures et petits manques** — tachymètre : instrument qui désigne
    dans ses propriétés l'arbre mesuré (pompe, moteur hydraulique ou
    pneumatique, vérin rotatif), comme la came d'un galet, et affiche la
    vitesse en tr/min ; wattmètre hydraulique en ligne (P = p · Q, en W,
    avec p et Q) ; étrangleur bidirectionnel pneumatique (section en mm²).
    Les deux instruments rejoignent les courbes et le compte rendu.
+   Validé : P = p · Q au wattmètre (≈ 1150 W au tarage de 100 bar sous
+   6,9 L/min), pompe à 1500 tr/min au tachymètre, étrangleur de 1 mm²
+   sous 7 bar : 96 L/min normaux dans les deux sens. Le tachymètre vise à
+   l'insertion le premier arbre du montage ; instruments réservés à
+   l'hydraulique (pas encore de moteur pneumatique).
    (b) **Pneumatique séquentielle** — temporisation pneumatique (3/2
    temporisé : pilotage à travers un étrangleur réglable dans un volume
    interne, basculement au seuil, retour rapide par clapet) ; galet

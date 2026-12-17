@@ -268,3 +268,28 @@ fn semi_automatic_back_and_forth() {
     let outs = x.windows(2).filter(|w| w[0] < 99.0 && w[1] >= 99.0).count();
     assert!(outs >= 3, "{outs} sorties en 3 s");
 }
+
+#[test]
+fn a_throttle_restricts_both_ways() {
+    // Étrangleur de 1 mm² entre la source à 7 bar et un silencieux : débit
+    // sonique C · p₁ = 0,2 L/(s·bar) × 8,01 bar = 96,2 L/min normaux, quel
+    // que soit le sens de montage.
+    for reversed in [false, true] {
+        let mut c = Circuit::new("étrangleur");
+        c.workspace = crate::catalog::Workspace::Pneumatic;
+        let source = c.add(Params::AirSource { pressure_bar: 7.0 }, g(0, 0));
+        let throttle = c.add(K::PneuThrottle.default_params(), g(0, -10));
+        let silencer = c.add(Params::Silencer, g(0, -20));
+        let (up, down) = if reversed { ("out", "in") } else { ("in", "out") };
+        c.connect(p(source, "out"), p(throttle, up), vec![]).unwrap();
+        c.connect(p(throttle, down), p(silencer, "port"), vec![]).unwrap();
+        assert!(c.issues().is_empty(), "{:?}", c.issues());
+        let mut sim = Simulation::new(&c);
+        sim.advance(&c, 0.2).unwrap();
+        let q = sim.flow_lpm(&c, &p(throttle, up)).unwrap().abs();
+        assert!(
+            within(q, crate::calc::sonic_flow_nlpm(1.0, 7.0), 2.0),
+            "{reversed} : {q} L/min"
+        );
+    }
+}

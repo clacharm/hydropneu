@@ -1,9 +1,9 @@
 //! Enregistrement des mesures pendant la simulation : manomètres,
-//! débitmètres, vérins (position, vitesse de tige) et moteurs hydrauliques,
+//! débitmètres, wattmètres, tachymètres, vérins (position, vitesse de tige) et moteurs hydrauliques,
 //! échantillonnés à pas de temps simulé fixe, puis exportés en CSV.
 
 use hydropneu_core::sim::Simulation;
-use hydropneu_core::{Circuit, ComponentId, ComponentKind, PortRef};
+use hydropneu_core::{Circuit, ComponentId, ComponentKind, Params, PortRef};
 
 /// Période d'échantillonnage au départ (s de temps simulé) : 1 ms, sous le
 /// pas maximal du calcul (2 ms), pour suivre les transitoires (à-coups au
@@ -24,11 +24,12 @@ pub enum Unit {
     Mm,
     CmPerS,
     Rpm,
+    Watt,
 }
 
 impl Unit {
     /// Ordre des bandes, de haut en bas.
-    pub const ALL: [Unit; 5] = [Unit::Bar, Unit::Lpm, Unit::Mm, Unit::CmPerS, Unit::Rpm];
+    pub const ALL: [Unit; 6] = [Unit::Bar, Unit::Lpm, Unit::Watt, Unit::Mm, Unit::CmPerS, Unit::Rpm];
 
     pub fn symbol(self) -> &'static str {
         match self {
@@ -37,6 +38,7 @@ impl Unit {
             Unit::Mm => "mm",
             Unit::CmPerS => "cm/s",
             Unit::Rpm => "tr/min",
+            Unit::Watt => "W",
         }
     }
 
@@ -48,6 +50,7 @@ impl Unit {
             Unit::Mm => "Position de tige",
             Unit::CmPerS => "Vitesse de tige",
             Unit::Rpm => "Vitesse de rotation",
+            Unit::Watt => "Puissance",
         }
     }
 
@@ -56,7 +59,7 @@ impl Unit {
         match self {
             Unit::Bar | Unit::Mm => 2,
             Unit::Lpm | Unit::CmPerS => 3,
-            Unit::Rpm => 1,
+            Unit::Rpm | Unit::Watt => 1,
         }
     }
 }
@@ -71,6 +74,10 @@ pub enum Probe {
     RodPosition,
     RodSpeed,
     MotorSpeed,
+    /// Tachymètre : vitesse de l'arbre qu'il désigne.
+    Tachometer,
+    /// Wattmètre : puissance hydraulique qui le traverse.
+    Power,
 }
 
 impl Probe {
@@ -80,7 +87,8 @@ impl Probe {
             Probe::Flow => Unit::Lpm,
             Probe::RodPosition => Unit::Mm,
             Probe::RodSpeed => Unit::CmPerS,
-            Probe::MotorSpeed => Unit::Rpm,
+            Probe::MotorSpeed | Probe::Tachometer => Unit::Rpm,
+            Probe::Power => Unit::Watt,
         }
     }
 
@@ -91,6 +99,11 @@ impl Probe {
             Probe::RodPosition => engine.rod(id).map(|r| r.position_mm),
             Probe::RodSpeed => engine.rod(id).map(|r| r.velocity_mm_s / 10.0),
             Probe::MotorSpeed => engine.motor_speed_rpm(id),
+            Probe::Tachometer => match circuit.component(id).map(|c| &c.params) {
+                Some(Params::Tachometer { shaft: Some(shaft) }) => engine.shaft_speed_rpm(*shaft),
+                _ => None,
+            },
+            Probe::Power => engine.power_w(circuit, id),
         };
         v.unwrap_or(f64::NAN)
     }
@@ -123,7 +136,7 @@ impl Channel {
     /// Libellé court, dans la liste et les bulles : « MA1 », « V1 position ».
     pub fn label(&self) -> String {
         match self.probe {
-            Probe::Gauge | Probe::Flow | Probe::MotorSpeed => self.tag.clone(),
+            Probe::Gauge | Probe::Flow | Probe::MotorSpeed | Probe::Tachometer | Probe::Power => self.tag.clone(),
             Probe::RodPosition => format!("{} position", self.tag),
             Probe::RodSpeed => format!("{} vitesse", self.tag),
         }
@@ -136,7 +149,8 @@ impl Channel {
             Probe::Flow => "débit",
             Probe::RodPosition => "position tige",
             Probe::RodSpeed => "vitesse tige",
-            Probe::MotorSpeed => "vitesse",
+            Probe::MotorSpeed | Probe::Tachometer => "vitesse",
+            Probe::Power => "puissance",
         };
         format!("{} {what} ({})", self.tag, self.unit().symbol())
     }
@@ -186,6 +200,8 @@ impl Recording {
             match c.kind() {
                 ComponentKind::PressureGauge => push(c, Probe::Gauge),
                 ComponentKind::FlowMeter => push(c, Probe::Flow),
+                ComponentKind::Wattmeter => push(c, Probe::Power),
+                ComponentKind::Tachometer => push(c, Probe::Tachometer),
                 ComponentKind::HydraulicMotor => push(c, Probe::MotorSpeed),
                 ComponentKind::SingleActingCylinder
                 | ComponentKind::DoubleActingCylinder

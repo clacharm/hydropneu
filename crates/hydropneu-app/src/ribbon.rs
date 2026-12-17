@@ -48,6 +48,7 @@ pub struct SchemaState {
 /// État de l'onglet Mesures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MeasuresState {
+    pub workspace: Workspace,
     pub curves_open: bool,
     /// Des mesures sont enregistrées (simulation en cours ou dernière arrêtée).
     pub recorded: bool,
@@ -141,20 +142,6 @@ fn glyph_icon(glyph: &'static str, color: egui::Color32) -> impl FnOnce(&Painter
             glyph,
             FontId::proportional(24.0),
             color,
-        );
-    }
-}
-
-/// Cadran d'instrument (manomètre, débitmètre…) avec une lettre.
-fn gauge_icon(letter: &'static str, pal: Palette) -> impl FnOnce(&Painter, Rect) {
-    move |p, r| {
-        p.circle_stroke(r.center(), 12.0, Stroke::new(1.6_f32, pal.text_dim));
-        p.text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            letter,
-            FontId::proportional(14.0),
-            pal.text_dim,
         );
     }
 }
@@ -378,17 +365,24 @@ fn measures_tab(ui: &mut Ui, pal: &Palette, state: MeasuresState, action: &mut O
                 ComponentKind::FlowMeter,
                 "Insérer un débitmètre, à placer en ligne sur une conduite : son débit est enregistré",
             ),
-        ] {
+            (
+                ComponentKind::Wattmeter,
+                "Insérer un wattmètre, à placer en ligne : puissance hydraulique p · Q qui le traverse",
+            ),
+            (
+                ComponentKind::Tachometer,
+                "Insérer un tachymètre : il mesure l'arbre choisi dans ses propriétés (pompe, moteur)",
+            ),
+        ]
+        .into_iter()
+        .filter(|(k, _)| k.in_workspace(state.workspace))
+        {
             let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
                 paint_symbol_icon(painter, rect, kind, pal);
             });
             if resp.on_hover_text(tip).clicked() {
                 *action = Some(Action::Insert(kind));
             }
-        }
-        for (label, letter) in [("Tachymètre", "n"), ("Wattmètre", "W")] {
-            ribbon_button(ui, pal, label, false, gauge_icon(letter, *pal))
-                .on_hover_text("Version suivante : la vitesse des moteurs est déjà enregistrée");
         }
     });
     group(ui, pal, "Courbes", |ui| {

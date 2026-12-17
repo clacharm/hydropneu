@@ -736,7 +736,7 @@ impl Simulation {
                 );
                 0.0
             }
-            Params::FlowMeter => {
+            Params::FlowMeter | Params::Wattmeter => {
                 // Quasi transparent : 0,01 bar sous 10 L/min.
                 const CONDUCTANCE: f64 = 10.0 / 60_000.0 / 1.0e3;
                 through("in", "out", (pr("in") - pr("out")) * CONDUCTANCE, flows);
@@ -766,6 +766,11 @@ impl Simulation {
                 for (a, b) in valve_passages(&el.params) {
                     through(a, b, air.orifice(air.valve_c, pr(a), pr(b)), flows);
                 }
+                0.0
+            }
+            Params::PneuThrottle { section_mm2 } => {
+                let q = air.orifice(restriction_conductance(section_mm2), pr("in"), pr("out"));
+                through("in", "out", q, flows);
                 0.0
             }
             Params::PneuFlowRestrictor { section_mm2 } => {
@@ -1048,6 +1053,30 @@ impl Simulation {
             .iter()
             .find(|e| e.id == id && e.params.kind() == ComponentKind::HydraulicMotor)?;
         Some(self.u[el.mech?] * 60.0 / TAU)
+    }
+
+    /// Vitesse de l'arbre d'un composant tournant (tr/min) : moteur
+    /// hydraulique (calculée), pompe (celle du moteur qui l'entraîne), moteur
+    /// électrique ou thermique (vitesse nominale).
+    pub fn shaft_speed_rpm(&self, id: ComponentId) -> Option<f64> {
+        let el = self.elements.iter().find(|e| e.id == id)?;
+        match el.params {
+            Params::HydraulicMotor { .. } => self.motor_speed_rpm(id),
+            Params::FixedPump { .. } => Some(el.speed * 60.0 / TAU),
+            Params::ElectricMotor { rated_speed_rpm, .. } | Params::ThermalEngine { rated_speed_rpm, .. } => {
+                Some(rated_speed_rpm)
+            }
+            _ => None,
+        }
+    }
+
+    /// Puissance hydraulique traversant un wattmètre (W) : pression d'entrée
+    /// fois débit.
+    pub fn power_w(&self, circuit: &Circuit, id: ComponentId) -> Option<f64> {
+        let port = PortRef::new(id, "in");
+        let p = self.pressure_bar(circuit, &port)?;
+        let q = self.flow_lpm(circuit, &port)?;
+        Some(p * 1.0e5 * q / 60_000.0)
     }
 
     /// Pression la plus haute du circuit (bar).

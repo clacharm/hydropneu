@@ -602,6 +602,39 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             out.push(disc([3.4, 0.0], 0.8, Line::Thin));
             arrow([2.95, 0.45], [3.85, -0.45], Line::Thin, &mut out);
         }
+        Params::PneuThrottle { .. } => restriction(&mut out),
+        Params::Tachometer { .. } => {
+            // Cadran « n » et l'arbre mesuré, flèche de rotation.
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 1.8,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            out.push(Prim::Text {
+                pos: [0.0, 0.0],
+                text: "n",
+                size: 2.2,
+            });
+            out.push(seg([0.0, 1.8], [0.0, 2.8], Line::Normal));
+            out.push(seg([-0.25, 1.8], [-0.25, 2.8], Line::Thin));
+            out.push(seg([0.25, 1.8], [0.25, 2.8], Line::Thin));
+        }
+        Params::Wattmeter => {
+            // Cadran « W » traversé par la conduite.
+            inline_stubs(1.8, &mut out);
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 1.8,
+                line: Line::Normal,
+                fill: Some(Paint::Background),
+            });
+            out.push(Prim::Text {
+                pos: [0.0, 0.0],
+                text: "W",
+                size: 2.0,
+            });
+        }
         Params::PneuFlowRestrictor { .. } => {
             restriction(&mut out);
             bypass_check_valve(3.2, 2.4, &mut out);
@@ -914,7 +947,8 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::FlowRestrictor
             | K::FlowRegulator
             | K::Filter
-            | K::FlowMeter,
+            | K::FlowMeter
+            | K::Wattmeter,
             "in",
         ) => [0.0, -3.0],
         (
@@ -927,13 +961,14 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             | K::FlowRestrictor
             | K::FlowRegulator
             | K::Filter
-            | K::FlowMeter,
+            | K::FlowMeter
+            | K::Wattmeter,
             "out",
         ) => [0.0, 3.0],
         (K::Tee, "1" | "2" | "3") => [0.0, 0.0],
         (K::AirSource, "out") => [0.0, -3.0],
-        (K::AirServiceUnit | K::PneuFlowRestrictor, "in") => [0.0, -3.0],
-        (K::AirServiceUnit | K::PneuFlowRestrictor, "out") => [0.0, 3.0],
+        (K::AirServiceUnit | K::PneuFlowRestrictor | K::PneuThrottle, "in") => [0.0, -3.0],
+        (K::AirServiceUnit | K::PneuFlowRestrictor | K::PneuThrottle, "out") => [0.0, 3.0],
         (K::PneuValve32, "2") => [1.0, -2.0],
         (K::PneuValve32, "1") => [1.0, 2.0],
         (K::PneuValve32, "3") => [5.0, 2.0],
@@ -981,6 +1016,9 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::AirServiceUnit => [-2.0, -3.0, 4.2, 3.0],
         K::PneuValve32 | K::PneuValve52 => [-9.0, -2.0, 9.0, 3.6],
         K::PneuFlowRestrictor => [-1.6, -3.0, 4.1, 3.0],
+        K::PneuThrottle => [-1.6, -3.0, 1.6, 3.0],
+        K::Tachometer => [-1.8, -1.8, 1.8, 2.8],
+        K::Wattmeter => [-1.8, -3.0, 1.8, 3.0],
         K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
         K::ShuttleValve | K::TwoPressureValve => [-3.0, -2.0, 3.0, 1.2],
         K::Silencer => [-1.0, 0.0, 1.0, 2.6],
