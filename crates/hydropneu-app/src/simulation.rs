@@ -191,18 +191,23 @@ impl PressureClass {
 }
 
 /// Pression de référence pour colorer les conduites : le plus haut tarage
-/// des limiteurs du montage, 100 bar à défaut.
+/// des limiteurs du montage ; en pneumatique, la pression du réseau ; 100 bar
+/// à défaut.
 pub fn color_scale_bar(circuit: &Circuit) -> f64 {
-    circuit
-        .components
-        .iter()
-        .filter_map(|c| match c.params {
-            Params::ReliefValve { cracking_pressure_bar } => Some(cracking_pressure_bar),
+    let max = |f: fn(&Params) -> Option<f64>| circuit.components.iter().filter_map(|c| f(&c.params)).reduce(f64::max);
+    // Tarage du limiteur en hydraulique, pression du réseau en pneumatique.
+    max(|p| match p {
+        Params::ReliefValve { cracking_pressure_bar } => Some(*cracking_pressure_bar),
+        _ => None,
+    })
+    .or_else(|| {
+        max(|p| match p {
+            Params::AirSource { pressure_bar } => Some(*pressure_bar),
             _ => None,
         })
-        .reduce(f64::max)
-        .unwrap_or(100.0)
-        .max(1.0)
+    })
+    .unwrap_or(100.0)
+    .max(0.5)
 }
 
 /// Temps simulé affiché (s), à la française.

@@ -189,7 +189,9 @@ impl Recording {
                 ComponentKind::HydraulicMotor => push(c, Probe::MotorSpeed),
                 ComponentKind::SingleActingCylinder
                 | ComponentKind::DoubleActingCylinder
-                | ComponentKind::DoubleRodCylinder => {
+                | ComponentKind::DoubleRodCylinder
+                | ComponentKind::PneuSingleActingCylinder
+                | ComponentKind::PneuDoubleActingCylinder => {
                     push(c, Probe::RodPosition);
                     push(c, Probe::RodSpeed);
                 }

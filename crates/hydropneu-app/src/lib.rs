@@ -687,9 +687,7 @@ impl HydroPneuApp {
                 }
                 self.status = match w {
                     Workspace::Hydraulic => "Espace de travail Hydraulique : composants hydrauliques dans le ruban.",
-                    Workspace::Pneumatic => {
-                        "Espace de travail Pneumatique : composants pneumatiques dans le ruban (calcul à venir)."
-                    }
+                    Workspace::Pneumatic => "Espace de travail Pneumatique : composants pneumatiques dans le ruban.",
                 }
                 .to_owned();
                 self.tab = RibbonTab::Schema;
@@ -1310,11 +1308,24 @@ mod tests {
         app.docs[0].run.as_mut().unwrap().running = false;
         app.tab = RibbonTab::Measures;
         app.curves_open = true;
-        // Montage pneumatique d'exemple, schéma seul.
-        if std::env::var("HYDROPNEU_PNEU").is_ok() {
+        // Montage pneumatique d'exemple : 0,5 s de mise en pression, puis
+        // HYDROPNEU_PNEU secondes après l'appui sur le bouton du 5/2.
+        if let Ok(t) = std::env::var("HYDROPNEU_PNEU") {
             app.docs[0] = Document::new(examples::pneumatique1());
-            app.tab = RibbonTab::Schema;
-            app.curves_open = false;
+            app.run(Action::SimStart, &ctx);
+            let doc = &mut app.docs[0];
+            let run = doc.run.as_mut().unwrap();
+            run.advance(&doc.circuit, 0.5).unwrap();
+            if let Some(v) = doc
+                .circuit
+                .components
+                .iter_mut()
+                .find(|c| c.kind() == ComponentKind::PneuValve52)
+            {
+                v.params.set_cell(0);
+            }
+            run.advance(&doc.circuit, t.parse().unwrap_or(0.2)).unwrap();
+            run.running = false;
         }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
         if std::env::var("HYDROPNEU_FULL").is_ok() {

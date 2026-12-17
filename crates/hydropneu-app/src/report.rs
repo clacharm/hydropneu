@@ -765,7 +765,7 @@ fn settings(c: &mut Composer, circuit: &Circuit) {
     }
     let mut s = circuit.settings.clone();
     let mut rows = Vec::new();
-    for g in s.groups_mut() {
+    for g in s.groups_mut(circuit.workspace) {
         for f in g.fields {
             rows.push(vec![
                 g.title.to_owned(),

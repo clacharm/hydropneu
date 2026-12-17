@@ -92,11 +92,10 @@ mod tests {
 
     #[test]
     fn pneumatique1_is_complete() {
-        use crate::circuit::Issue;
         let c = pneumatique1();
         assert_eq!(c.components.len(), 6);
         // Échappements 3 et 5 laissés libres : ouverts à l'atmosphère.
-        assert_eq!(c.issues(), [Issue::PneumaticNotYet]);
+        assert!(c.issues().is_empty(), "{:?}", c.issues());
         // Pas d'air dans l'huile, même par un raccord en T.
         let mut both = c.clone();
         let tank = both.add(K::Tank.default_params(), g(60, 0));

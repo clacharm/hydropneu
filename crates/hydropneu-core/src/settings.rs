@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Field;
+use crate::catalog::{Field, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,6 +50,57 @@ pub struct Settings {
     pub polytropic_exponent: f64,
     /// Pas de temps maximal du calcul (ms).
     pub max_step_ms: f64,
+    /// Air comprimé (montages pneumatiques).
+    pub air: AirSettings,
+}
+
+/// Réglages du calcul pneumatique (docs/CADRAGE.md §3.4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AirSettings {
+    /// Température de l'air, constante (°C).
+    pub temperature_c: f64,
+    /// Conductance sonique d'un distributeur ouvert, ISO 6358 (L/(s·bar)).
+    pub valve_conductance: f64,
+    /// Rapport critique des orifices, ISO 6358.
+    pub critical_ratio: f64,
+    /// Conductance de la source d'air (réseau et flexible d'arrivée).
+    pub source_conductance: f64,
+    /// Conductance d'un clapet anti-retour ouvert (réducteur de débit).
+    pub check_conductance: f64,
+    /// Conductance d'un silencieux.
+    pub silencer_conductance: f64,
+    /// Plage de réglage d'un régulateur de pression ou d'une cellule (bar).
+    pub regulator_band_bar: f64,
+    /// Volume d'un tube et de ses raccords (cm³).
+    pub pipe_volume_cm3: f64,
+    /// Volume mort d'une chambre de vérin (cm³).
+    pub dead_volume_cm3: f64,
+    /// Masse du piston et de la tige sans charge (kg).
+    pub piston_mass_kg: f64,
+    /// Frottement visqueux d'un vérin (N·s/m).
+    pub viscous_friction_ns_m: f64,
+    /// Frottement sec d'un vérin (N).
+    pub dry_friction_n: f64,
+}
+
+impl Default for AirSettings {
+    fn default() -> Self {
+        Self {
+            temperature_c: 20.0,
+            valve_conductance: 2.0,
+            critical_ratio: 0.3,
+            source_conductance: 10.0,
+            check_conductance: 1.0,
+            silencer_conductance: 3.0,
+            regulator_band_bar: 0.2,
+            pipe_volume_cm3: 5.0,
+            dead_volume_cm3: 2.0,
+            piston_mass_kg: 0.3,
+            viscous_friction_ns_m: 20.0,
+            dry_friction_n: 10.0,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -74,6 +125,7 @@ impl Default for Settings {
             motor_damping_nms: 0.01,
             polytropic_exponent: 1.4,
             max_step_ms: 2.0,
+            air: AirSettings::default(),
         }
     }
 }
@@ -99,8 +151,89 @@ impl Settings {
         *self == Self::default()
     }
 
-    /// Tous les réglages, par groupe, avec leurs bornes.
-    pub fn groups_mut(&mut self) -> Vec<SettingsGroup<'_>> {
+    /// Réglages d'un espace de travail, par groupe, avec leurs bornes.
+    pub fn groups_mut(&mut self, workspace: Workspace) -> Vec<SettingsGroup<'_>> {
+        if workspace == Workspace::Pneumatic {
+            let a = &mut self.air;
+            return vec![
+                SettingsGroup {
+                    title: "Air comprimé",
+                    fields: vec![f("Température de l'air", "°C", &mut a.temperature_c, -20.0, 80.0)],
+                },
+                SettingsGroup {
+                    title: "Orifices (ISO 6358)",
+                    fields: vec![
+                        f(
+                            "Conductance d'un distributeur",
+                            "L/(s·bar)",
+                            &mut a.valve_conductance,
+                            0.05,
+                            50.0,
+                        ),
+                        f("Rapport critique b", "", &mut a.critical_ratio, 0.05, 0.6),
+                        f(
+                            "Conductance de la source",
+                            "L/(s·bar)",
+                            &mut a.source_conductance,
+                            0.1,
+                            200.0,
+                        ),
+                        f(
+                            "Conductance d'un anti-retour",
+                            "L/(s·bar)",
+                            &mut a.check_conductance,
+                            0.05,
+                            50.0,
+                        ),
+                        f(
+                            "Conductance d'un silencieux",
+                            "L/(s·bar)",
+                            &mut a.silencer_conductance,
+                            0.05,
+                            50.0,
+                        ),
+                        f(
+                            "Plage d'un régulateur ou d'une cellule",
+                            "bar",
+                            &mut a.regulator_band_bar,
+                            0.01,
+                            2.0,
+                        ),
+                    ],
+                },
+                SettingsGroup {
+                    title: "Volumes",
+                    fields: vec![
+                        f("Tube et raccords", "cm³", &mut a.pipe_volume_cm3, 0.1, 1000.0),
+                        f("Volume mort d'une chambre", "cm³", &mut a.dead_volume_cm3, 0.1, 500.0),
+                    ],
+                },
+                SettingsGroup {
+                    title: "Vérins",
+                    fields: vec![
+                        f(
+                            "Masse du piston et de la tige",
+                            "kg",
+                            &mut a.piston_mass_kg,
+                            0.01,
+                            100.0,
+                        ),
+                        f(
+                            "Frottement visqueux",
+                            "N·s/m",
+                            &mut a.viscous_friction_ns_m,
+                            0.0,
+                            10_000.0,
+                        ),
+                        f("Frottement sec", "N", &mut a.dry_friction_n, 0.0, 1000.0),
+                    ],
+                },
+                SettingsGroup {
+                    title: "Calcul",
+                    fields: vec![f("Pas de temps maximal", "ms", &mut self.max_step_ms, 0.1, 20.0)],
+                },
+            ];
+        }
         vec![
             SettingsGroup {
                 title: "Fluide",
@@ -232,10 +365,12 @@ mod tests {
 
     #[test]
     fn defaults_lie_within_their_bounds() {
-        let mut s = Settings::default();
-        for g in s.groups_mut() {
-            for field in g.fields {
-                assert!((field.min..=field.max).contains(field.value), "{}", field.label);
+        for w in Workspace::ALL {
+            let mut s = Settings::default();
+            for g in s.groups_mut(w) {
+                for field in g.fields {
+                    assert!((field.min..=field.max).contains(field.value), "{}", field.label);
+                }
             }
         }
     }

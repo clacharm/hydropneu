@@ -14,10 +14,11 @@ pub fn show(ctx: &egui::Context, pal: &Palette, doc: &mut Document, open: &mut b
         return;
     }
     let defaults = Settings::default();
+    let workspace = doc.circuit.workspace;
     let mut default_values: Vec<f64> = Vec::new();
     {
         let mut d = defaults.clone();
-        for g in d.groups_mut() {
+        for g in d.groups_mut(workspace) {
             default_values.extend(g.fields.into_iter().map(|f| *f.value));
         }
     }
@@ -46,7 +47,7 @@ pub fn show(ctx: &egui::Context, pal: &Palette, doc: &mut Document, open: &mut b
                 .max_height(ui.available_height() - 40.0)
                 .show(ui, |ui| {
                     let mut k = 0;
-                    for group in doc.circuit.settings.groups_mut() {
+                    for group in doc.circuit.settings.groups_mut(workspace) {
                         ui.add_space(6.0);
                         ui.label(RichText::new(group.title).size(12.5).strong().color(pal.text_dim));
                         egui::Grid::new(("hp_parametres", group.title))

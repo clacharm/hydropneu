@@ -679,7 +679,24 @@ Réglé le 16/12/2026 :
    travail » : Hydraulique ou Pneumatique, enregistré dans le `.hpn`
    (`workspace`, omis en hydraulique). Exemple `examples::pneumatique1`
    (5/2 à bouton-poussoir, réglage de vitesse à l'échappement) ;
-   simulation refusée tant que le calcul n'est pas écrit ; (b) moteur : nœuds
+   simulation refusée tant que le calcul n'est pas écrit ;
+   (b) **fait (17/12/2026)** — moteur : un nœud où arrive un orifice
+   pneumatique conserve la masse d'air (isotherme, `AirSettings` : 20 °C,
+   distributeur 2 L/(s·bar), b = 0,3, source 10, anti-retour 1, silencieux
+   3, tube 5 cm³, volume mort 2 cm³, piston 0,3 kg, frottements 20 N·s/m et
+   10 N) ; orifices ISO 6358 (sonique, ellipse, laminaire au-delà de
+   r = 0,995) ; étranglement de S mm² → C = S/5 L/(s·bar) ; source derrière
+   sa conductance ; FRL à décharge ; cellules OU / ET par bille lissée sur
+   la plage du régulateur ; vérins : débit massique ρ A v, effort sur les
+   pressions relatives. Débits affichés en L/min normaux (ANR,
+   ρ₀ = 1,185 kg/m³). Validé à ±2 % (`sim/air_tests.rs`) : remplissage
+   sonique d'1 L (0,798 bar en 0,5 s pour 0,799), débit d'un étranglement
+   de 1 mm² sous 7 bar (96,0 L/min pour 96,2), vitesse réglée à
+   l'échappement d'un Ø 32/12 avec 1 mm² : 288,6 mm/s sous 6 comme sous
+   4 bar (C ρ₀ r T / A, sans la pression), fond à la pression du FRL en
+   fin de course, charge de 30 kg levée à 4 bar et pas à 3,5 bar, tables de
+   vérité OU / ET. Paramètres du calcul propres à l'espace de travail ;
+   couleurs des conduites sur la pression du réseau ; (b) moteur : nœuds
    pneumatiques, orifices ISO 6358, vérins, tests de validation ;
    (c) pilotage, galets, cellules ET/OU, montages d'exemple ; (d) aide et
    compte rendu.

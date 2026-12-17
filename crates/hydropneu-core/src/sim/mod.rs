@@ -8,6 +8,11 @@
 //! pas adaptatif. Les nœuds stockent un volume d'huile par compressibilité
 //! (et par l'accumulateur) : le bilan de volume est exact.
 //!
+//! Pneumatique (docs/CADRAGE.md §3.4) : un nœud où arrive un orifice
+//! pneumatique est un nœud d'air ; il conserve la masse (air à température
+//! constante) et les composants y échangent des débits massiques (orifices
+//! ISO 6358). Les pressions restent relatives, comme en hydraulique.
+//!
 //! Le moteur ne dépend d'aucune interface : [`Simulation::advance`] fait
 //! avancer le temps, les accesseurs lisent pressions, débits et positions.
 
@@ -18,15 +23,19 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt;
 
-use crate::catalog::{ComponentKind, Params, ValveCenter, ValvePosition};
+use crate::catalog::{ComponentKind, Params, PortDomain, ValveCenter, ValvePosition};
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
+use laws::{restriction_conductance, RHO_ANR, R_AIR};
 
 pub use laws::Laws;
 
 /// Pas de temps minimal (s) avant de déclarer l'échec.
 const H_MIN: f64 = 1.0e-9;
 const MAX_NEWTON: usize = 25;
+
+/// Orifices au plus par composant (distributeur 5/2 et ses pilotages).
+const MAX_PORTS: usize = 8;
 
 /// Échelles de convergence de Newton, par nature d'inconnue.
 const SCALE_P: f64 = 10.0; // Pa
@@ -83,13 +92,17 @@ struct Element {
     /// Vérin : sens de la pesanteur sur la sortie de tige (-1 tige en haut,
     /// +1 tige en bas, 0 horizontal).
     gravity: f64,
+    /// Composant relié à des nœuds d'air : débits massiques (kg/s).
+    air: bool,
 }
 
 pub struct Simulation {
     /// Paramètres du calcul, relus à chaque avance (réglables en marche).
     laws: Laws,
-    /// Nœud fixé à la pression atmosphérique (réservoir).
+    /// Nœud fixé à la pression atmosphérique (réservoir, échappement libre).
     fixed: Vec<bool>,
+    /// Nœud d'air (pneumatique) : on y conserve la masse.
+    air: Vec<bool>,
     /// Inconnue de chaque nœud (aucune pour un nœud fixé).
     var: Vec<Option<usize>>,
     /// Nœud de chaque orifice hydraulique.
@@ -153,6 +166,18 @@ fn cylinder_geometry(params: &Params) -> Option<(f64, f64, f64)> {
             rod_diameter_mm,
             stroke_mm,
             ..
+        }
+        | Params::PneuDoubleActingCylinder {
+            piston_diameter_mm,
+            rod_diameter_mm,
+            stroke_mm,
+            ..
+        }
+        | Params::PneuSingleActingCylinder {
+            piston_diameter_mm,
+            rod_diameter_mm,
+            stroke_mm,
+            ..
         } => {
             let cap = piston_area(piston_diameter_mm);
             Some((cap, cap - piston_area(rod_diameter_mm), stroke_mm * 1.0e-3))
@@ -174,7 +199,9 @@ fn load_mass(params: &Params) -> f64 {
     match *params {
         Params::DoubleActingCylinder { load_mass_kg, .. }
         | Params::SingleActingCylinder { load_mass_kg, .. }
-        | Params::DoubleRodCylinder { load_mass_kg, .. } => load_mass_kg.max(0.0),
+        | Params::DoubleRodCylinder { load_mass_kg, .. }
+        | Params::PneuDoubleActingCylinder { load_mass_kg, .. }
+        | Params::PneuSingleActingCylinder { load_mass_kg, .. } => load_mass_kg.max(0.0),
         _ => 0.0,
     }
 }
@@ -219,6 +246,24 @@ fn valve_passages(params: &Params) -> &'static [(&'static str, &'static str)] {
                 &[("P", "A")]
             } else {
                 &[]
+            }
+        }
+        Params::PneuValve32 {
+            normally_open,
+            actuated,
+            ..
+        } => {
+            if actuated != normally_open {
+                &[("1", "2")]
+            } else {
+                &[("2", "3")]
+            }
+        }
+        Params::PneuValve52 { actuated, .. } => {
+            if actuated {
+                &[("1", "4"), ("2", "3")]
+            } else {
+                &[("1", "2"), ("4", "5")]
             }
         }
         _ => &[],
@@ -273,6 +318,19 @@ impl Simulation {
         }
         let n_nodes = root_node.len();
         let mut fixed = vec![false; n_nodes];
+        let mut air = vec![false; n_nodes];
+        for c in &circuit.components {
+            for p in c.kind().ports() {
+                let Some(&n) = port_node.get(&(c.id, p.id)) else {
+                    continue;
+                };
+                air[n] |= p.domain == PortDomain::Pneumatic;
+                // Échappement laissé libre : ouvert à l'atmosphère.
+                if p.vent && !circuit.is_connected(&PortRef::new(c.id, p.id)) {
+                    fixed[n] = true;
+                }
+            }
+        }
         let mut accumulators = Vec::new();
         for c in &circuit.components {
             match c.params {
@@ -321,15 +379,18 @@ impl Simulation {
             ) {
                 continue;
             }
-            let nodes = kind
+            let nodes: Vec<usize> = kind
                 .ports()
                 .iter()
                 .map(|p| port_node.get(&(c.id, p.id)).copied().unwrap_or(usize::MAX))
                 .collect();
+            let on_air = nodes.iter().any(|&n| n != usize::MAX && air[n]);
             let mech = match kind {
                 ComponentKind::DoubleActingCylinder
                 | ComponentKind::SingleActingCylinder
-                | ComponentKind::DoubleRodCylinder => {
+                | ComponentKind::DoubleRodCylinder
+                | ComponentKind::PneuDoubleActingCylinder
+                | ComponentKind::PneuSingleActingCylinder => {
                     let i = scale.len();
                     scale.extend([SCALE_X, SCALE_V]);
                     Some(i)
@@ -354,11 +415,13 @@ impl Simulation {
                 driver: drivers.get(&c.id).copied(),
                 speed: 0.0,
                 gravity,
+                air: on_air,
             });
         }
         let mut sim = Self {
             laws: Laws::from(&circuit.settings),
             fixed,
+            air,
             var,
             port_node,
             elements,
@@ -443,24 +506,43 @@ impl Simulation {
     /// Volume d'huile de chaque nœud (conduites et chambres de vérin) pour
     /// les positions de tige de `u`.
     fn volumes(&self, u: &[f64]) -> Vec<f64> {
-        let mut vol = vec![self.laws.pipe_volume; self.fixed.len()];
+        let mut vol: Vec<f64> = self
+            .air
+            .iter()
+            .map(|&a| {
+                if a {
+                    self.laws.air.pipe_volume
+                } else {
+                    self.laws.pipe_volume
+                }
+            })
+            .collect();
         for el in &self.elements {
             let (Some((a_cap, a_rod, stroke)), Some(m)) = (cylinder_geometry(&el.params), el.mech) else {
                 continue;
             };
+            let dead = if el.air {
+                self.laws.air.dead_volume
+            } else {
+                self.laws.dead_volume
+            };
             let x = u[m].clamp(0.0, stroke);
             if let Some(&n) = el.nodes.first().filter(|n| **n != usize::MAX) {
-                vol[n] += self.laws.dead_volume + a_cap * x;
+                vol[n] += dead + a_cap * x;
             }
             if let Some(&n) = el.nodes.get(1).filter(|n| **n != usize::MAX) {
-                vol[n] += self.laws.dead_volume + a_rod * (stroke - x);
+                vol[n] += dead + a_rod * (stroke - x);
             }
         }
         vol
     }
 
-    /// Huile stockée dans chaque nœud libre (compressibilité, accumulateurs).
+    /// Huile stockée dans chaque nœud libre (compressibilité, accumulateurs),
+    /// ou masse d'air d'un nœud pneumatique.
     fn stored(&self, volumes: &[f64], p: &[f64], node: usize) -> f64 {
+        if self.air[node] {
+            return self.laws.air.density(p[node]) * volumes[node];
+        }
         let mut s = self.laws.stored_volume(volumes[node], p[node]);
         for &(n, v, p0) in &self.accumulators {
             if n == node {
@@ -472,16 +554,17 @@ impl Simulation {
 
     /// Débits entrant dans un composant par chacun de ses orifices (m³/s), et
     /// dérivées mécaniques : (accélération de la tige, ou du moteur).
-    fn element_flows(laws: &Laws, el: &Element, p: &[f64], u: &[f64], flows: &mut [f64; 4]) -> f64 {
-        *flows = [0.0; 4];
+    fn element_flows(laws: &Laws, el: &Element, p: &[f64], u: &[f64], flows: &mut [f64; MAX_PORTS]) -> f64 {
+        *flows = [0.0; MAX_PORTS];
         let kind = el.params.kind();
+        let air = &laws.air;
         let pr = |port: &str| {
             let i = port_index(kind, port);
             el.nodes.get(i).filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n])
         };
-        let through = |from: &str, to: &str, q: f64, flows: &mut [f64; 4]| {
+        let through = |from: &str, to: &str, q: f64, flows: &mut [f64; MAX_PORTS]| {
             let (i, j) = (port_index(kind, from), port_index(kind, to));
-            if i < 4 && j < 4 {
+            if i < MAX_PORTS && j < MAX_PORTS {
                 flows[i] += q;
                 flows[j] -= q;
             }
@@ -566,10 +649,75 @@ impl Simulation {
                 through("in", "out", regulated + laws.orifice(check, dp), flows);
                 0.0
             }
+            Params::FlowMeter if el.air => {
+                // Quasi transparent : grande conductance.
+                through(
+                    "in",
+                    "out",
+                    air.orifice(laws::conductance(50.0), pr("in"), pr("out")),
+                    flows,
+                );
+                0.0
+            }
             Params::FlowMeter => {
                 // Quasi transparent : 0,01 bar sous 10 L/min.
                 const CONDUCTANCE: f64 = 10.0 / 60_000.0 / 1.0e3;
                 through("in", "out", (pr("in") - pr("out")) * CONDUCTANCE, flows);
+                0.0
+            }
+            Params::AirSource { pressure_bar } => {
+                let q = air.orifice(air.source_c, pressure_bar * 1.0e5, pr("out"));
+                flows[port_index(kind, "out")] = -q;
+                0.0
+            }
+            Params::AirServiceUnit { set_pressure_bar } => {
+                // Régulateur à décharge : admission tant que la sortie est sous la
+                // consigne, échappement à l'air au-dessus.
+                let set = set_pressure_bar * 1.0e5;
+                let admit = laws::opening(set - pr("out"), 0.0, air.band);
+                through(
+                    "in",
+                    "out",
+                    air.orifice(air.valve_c * admit, pr("in"), pr("out")),
+                    flows,
+                );
+                let relieve = laws::opening(pr("out") - set, air.band / 2.0, air.band);
+                flows[port_index(kind, "out")] += air.orifice(air.valve_c * 0.25 * relieve, pr("out"), 0.0);
+                0.0
+            }
+            Params::PneuValve32 { .. } | Params::PneuValve52 { .. } => {
+                for (a, b) in valve_passages(&el.params) {
+                    through(a, b, air.orifice(air.valve_c, pr(a), pr(b)), flows);
+                }
+                0.0
+            }
+            Params::PneuFlowRestrictor { section_mm2 } => {
+                // Étranglé dans les deux sens, clapet libre de la sortie vers l'entrée.
+                let c = restriction_conductance(section_mm2);
+                let check = air.check_c * laws::opening(pr("out") - pr("in"), 0.1e5, 0.1e5);
+                let q = air.orifice(c, pr("in"), pr("out")) + air.orifice(check, pr("in"), pr("out"));
+                through("in", "out", q, flows);
+                0.0
+            }
+            Params::ShuttleValve | Params::TwoPressureValve => {
+                // OU : la bille ferme l'entrée la plus faible ; ET : la plus forte.
+                let d = pr("a") - pr("b");
+                let to_a = if matches!(el.params, Params::ShuttleValve) {
+                    laws::opening(d, -air.band / 2.0, air.band)
+                } else {
+                    laws::opening(-d, -air.band / 2.0, air.band)
+                };
+                through("a", "out", air.orifice(air.valve_c * to_a, pr("a"), pr("out")), flows);
+                through(
+                    "b",
+                    "out",
+                    air.orifice(air.valve_c * (1.0 - to_a), pr("b"), pr("out")),
+                    flows,
+                );
+                0.0
+            }
+            Params::Silencer => {
+                flows[0] = air.orifice(air.silencer_c, pr("port"), 0.0);
                 0.0
             }
             Params::Filter {
@@ -583,25 +731,39 @@ impl Simulation {
             }
             Params::DoubleActingCylinder { .. }
             | Params::SingleActingCylinder { .. }
-            | Params::DoubleRodCylinder { .. } => {
+            | Params::DoubleRodCylinder { .. }
+            | Params::PneuDoubleActingCylinder { .. }
+            | Params::PneuSingleActingCylinder { .. } => {
                 let Some(m) = el.mech else { return 0.0 };
                 let Some((a_cap, a_rod, stroke)) = cylinder_geometry(&el.params) else {
                     return 0.0;
                 };
                 let (x, v) = (u[m], u[m + 1]);
                 let load = load_mass(&el.params);
-                let mass = laws.piston_mass + load;
-                let mut force = -laws.friction(v) + laws::stop_force(x, v, stroke, mass);
+                let (mass, friction) = if el.air {
+                    (air.piston_mass + load, air.friction(v))
+                } else {
+                    (laws.piston_mass + load, laws.friction(v))
+                };
+                let mut force = -friction + laws::stop_force(x, v, stroke, mass);
                 let p_cap = el.nodes.first().filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n]);
                 let p_rod = el.nodes.get(1).filter(|n| **n != usize::MAX).map_or(0.0, |n| p[*n]);
-                flows[0] = a_cap * v;
+                // Volume balayé : débit d'huile, ou débit massique d'air à la
+                // masse volumique de la chambre.
+                let (rho_cap, rho_rod) = if el.air {
+                    (air.density(p_cap), air.density(p_rod))
+                } else {
+                    (1.0, 1.0)
+                };
+                flows[0] = rho_cap * a_cap * v;
                 force += p_cap * a_cap;
                 match el.params {
-                    Params::SingleActingCylinder { spring_force_n, .. } => {
+                    Params::SingleActingCylinder { spring_force_n, .. }
+                    | Params::PneuSingleActingCylinder { spring_force_n, .. } => {
                         force -= spring_force_n * (1.0 + x.clamp(0.0, stroke) / stroke.max(1e-6));
                     }
                     _ => {
-                        flows[1] = -a_rod * v;
+                        flows[1] = -rho_rod * a_rod * v;
                         force -= p_rod * a_rod;
                     }
                 }
@@ -639,10 +801,10 @@ impl Simulation {
     fn residual(&self, u: &[f64], u0: &[f64], p0: &[f64], volumes: &[f64], h: f64, r: &mut [f64]) {
         let p = self.pressures(u);
         let mut net = vec![0.0; self.fixed.len()];
-        let mut flows = [0.0; 4];
+        let mut flows = [0.0; MAX_PORTS];
         for el in &self.elements {
             let accel = Self::element_flows(&self.laws, el, &p, u, &mut flows);
-            for (k, &n) in el.nodes.iter().enumerate().take(4) {
+            for (k, &n) in el.nodes.iter().enumerate().take(MAX_PORTS) {
                 if n != usize::MAX {
                     net[n] -= flows[k];
                 }
@@ -658,7 +820,12 @@ impl Simulation {
         }
         for (node, v) in self.var.iter().enumerate() {
             if let Some(i) = v {
-                let gain = self.laws.beta / volumes[node];
+                // Résidu en pascals : Δp ≈ β ΔV / V (huile), r T Δm / V (air).
+                let gain = if self.air[node] {
+                    R_AIR * self.laws.air.temperature / volumes[node]
+                } else {
+                    self.laws.beta / volumes[node]
+                };
                 r[*i] = gain * (self.stored(volumes, &p, node) - self.stored(volumes, p0, node) - h * net[node]);
             }
         }
@@ -737,11 +904,11 @@ impl Simulation {
 
     fn record_flows(&mut self) {
         let p = self.pressures(&self.u);
-        let mut flows = [0.0; 4];
+        let mut flows = [0.0; MAX_PORTS];
         self.port_flow.clear();
         for el in &self.elements {
             Self::element_flows(&self.laws, el, &p, &self.u, &mut flows);
-            for (k, spec) in el.params.kind().ports().iter().enumerate().take(4) {
+            for (k, spec) in el.params.kind().ports().iter().enumerate().take(MAX_PORTS) {
                 if spec.domain.is_fluid() {
                     self.port_flow.insert((el.id, spec.id), flows[k]);
                 }
@@ -760,10 +927,24 @@ impl Simulation {
         Some(self.var[node].map_or(0.0, |i| self.u[i]) / 1.0e5)
     }
 
-    /// Débit entrant dans un composant par l'un de ses orifices (L/min).
+    /// Débit entrant dans un composant par l'un de ses orifices (L/min ; en
+    /// pneumatique, L/min normaux ANR).
     pub fn flow_lpm(&self, circuit: &Circuit, port: &PortRef) -> Option<f64> {
         let kind = circuit.component(port.component)?.kind();
-        self.port_flow.get(&Self::port_key(port, kind)?).map(|q| q * 60_000.0)
+        let key = Self::port_key(port, kind)?;
+        let q = *self.port_flow.get(&key)?;
+        let on_air = self.port_node.get(&key).is_some_and(|&n| self.air[n]);
+        Some(if on_air { q / RHO_ANR } else { q } * 60_000.0)
+    }
+
+    /// Vrai si l'orifice est sur un nœud d'air.
+    pub fn is_air(&self, circuit: &Circuit, port: &PortRef) -> bool {
+        let Some(c) = circuit.component(port.component) else {
+            return false;
+        };
+        Self::port_key(port, c.kind())
+            .and_then(|k| self.port_node.get(&k))
+            .is_some_and(|&n| self.air[n])
     }
 
     /// Tige d'un vérin.
@@ -801,5 +982,7 @@ impl Simulation {
     }
 }
 
+#[cfg(test)]
+mod air_tests;
 #[cfg(test)]
 mod tests;

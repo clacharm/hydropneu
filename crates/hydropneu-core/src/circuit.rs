@@ -153,14 +153,9 @@ impl std::error::Error for CircuitError {}
 /// Défaut repéré par la vérification du schéma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Issue {
-    FreePort {
-        tag: String,
-        port: &'static str,
-    },
+    FreePort { tag: String, port: &'static str },
     NoTank,
     NoAirSource,
-    /// Le calcul pneumatique n'est pas encore écrit (docs/CADRAGE.md §7).
-    PneumaticNotYet,
 }
 
 impl fmt::Display for Issue {
@@ -169,7 +164,6 @@ impl fmt::Display for Issue {
             Issue::FreePort { tag, port } => write!(f, "{tag} : orifice libre ({port})"),
             Issue::NoTank => f.write_str("le circuit n'a pas de réservoir"),
             Issue::NoAirSource => f.write_str("le circuit n'a pas de source d'air comprimé"),
-            Issue::PneumaticNotYet => f.write_str("le calcul pneumatique arrive à l'étape suivante : schéma seulement"),
         }
     }
 }
@@ -445,11 +439,8 @@ impl Circuit {
             .components
             .iter()
             .any(|c| c.kind().ports().iter().any(|p| p.domain == PortDomain::Pneumatic));
-        if pneumatic {
-            if !self.components.iter().any(|c| c.kind() == ComponentKind::AirSource) {
-                issues.push(Issue::NoAirSource);
-            }
-            issues.push(Issue::PneumaticNotYet);
+        if pneumatic && !self.components.iter().any(|c| c.kind() == ComponentKind::AirSource) {
+            issues.push(Issue::NoAirSource);
         }
         issues
     }
