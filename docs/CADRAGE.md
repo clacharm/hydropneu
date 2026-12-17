@@ -249,11 +249,64 @@ Unités internes SI (Pa, m³/s, m, s) ; affichage en bar, L/min, cm³/tr, mm, mm
 
 ### 3.4 Pneumatique (version 2)
 
-Même structure de graphe, mais l'inconnue de nœud est la masse d'air (ou la
-pression, avec la loi des gaz parfaits, transformation polytropique), et les
-orifices suivent la loi **ISO 6358** (conductance C, rapport critique b) avec
-écoulement sonique / subsonique. Le solveur et l'éditeur sont partagés ; seules
-les lois de branche et de nœud changent (un « domaine » par conduite).
+Proposition du 17/12/2026, à valider : pas encore de sujet de TP
+pneumatique (§6.2), on part des montages classiques d'initiation.
+
+**Contenu du premier lot.**
+
+| Famille | Composants |
+|---|---|
+| Sources | source d'air comprimé (réseau à pression réglable, 6 bar par défaut), unité de conditionnement FRL (filtre, régulateur de pression à décharge, lubrificateur sans effet sur le calcul) |
+| Distribution | distributeurs 3/2 (NF ou NO) et 5/2, commandes : bouton-poussoir, levier, pédale, galet, pilotage pneumatique (orifices 12 et 14), ressort ; 5/2 bistable à double pilotage (mémoire) |
+| Capteurs | distributeur 3/2 à galet actionné par la tige d'un vérin (capteur de fin de course a0, a1…), réglé par le vérin et la position (rentrée, sortie, ou une cote) |
+| Logique | cellule OU (sélecteur de circuit), cellule ET (deux pressions) |
+| Débit | limiteur de débit unidirectionnel (réglage d'échappement), étrangleur |
+| Actionneurs | vérin simple effet à rappel par ressort, vérin double effet (amorti ou non) |
+| Échappement et mesure | silencieux, manomètre, débitmètre (L/min normaux) |
+
+Montages d'exemple visés : commande directe et indirecte d'un vérin simple
+effet, réglage de vitesse à l'échappement, commande par cellule ET
+(bimanuelle) et OU (deux postes), aller-retour semi-automatique A+ A−
+par capteurs de fin de course, cycle continu, puis séquence à deux vérins
+A+ B+ A− B−. Temporisation pneumatique et séquenceur dans un lot suivant.
+
+**Modèle.** Même moteur (Euler implicite + Newton) ; le domaine est porté
+par l'orifice (`PortDomain::Pneumatic`), donc par le nœud : un nœud
+pneumatique conserve la **masse** d'air, un nœud hydraulique le volume
+d'huile. Les deux ne se relient pas (refus à la pose de la conduite).
+
+- Nœud : pression absolue p, masse m = p·V / (r·T) à température constante
+  T = 293 K (isotherme), V = volume de conduite (réglable, 5 cm³ par défaut)
+  + volume des chambres de vérin reliées (V₀ + A·x, variable). L'atmosphère
+  (silencieux, orifices 3 et 5, rappel du simple effet) est un nœud fixé à
+  1,013 bar.
+- Orifices selon **ISO 6358** : ṁ = C·ρ₀·p₁·ψ(p₂/p₁), avec ψ = 1 en
+  écoulement sonique (p₂/p₁ ≤ b) et ψ = √(1 − ((p₂/p₁ − b)/(1 − b))²) en
+  subsonique ; régularisé (linéaire) près de p₂ = p₁ pour garder Newton
+  convergent. Conductance sonique C en L/(s·bar) et rapport critique b
+  réglés par composant : distributeur ≈ 2 L/(s·bar) et b = 0,3
+  (≈ 500 L/min normaux sous 6 bar), limiteur de débit réglable de 0 à
+  1 L/(s·bar), silencieux ≈ 3 L/(s·bar).
+- Vérin : effort (p₁·A₁ − p₂·A₂ − p_atm·A_tige), masse, frottements sec et
+  visqueux, butées raidies ; mêmes états x, v qu'en hydraulique.
+- Pilotage : un distributeur piloté bascule quand la pression de pilotage
+  dépasse un seuil (2 bar relatifs par défaut) ; seuil lissé, et
+  basculement franc comme en hydraulique.
+- Galet : le moteur relit la position de la tige du vérin désigné à chaque
+  pas et commande le distributeur (course d'actionnement 2 mm avant la
+  butée).
+- Affichage : couleurs de pression sur 0–8 bar, débit en L/min normaux
+  (ANR, 1,013 bar, 20 °C).
+
+Limites assumées : température constante (pas de refroidissement à la
+détente), pas de fuites, pas de pertes dans la longueur des tubes.
+
+**Validation** (tests du moteur, calcul à la main à ±2 %) : remplissage
+d'un réservoir par un orifice sonique (pente dp/dt = C·ρ₀·p₁·r·T/V),
+débit d'un distributeur sous 6 → 5 bar (débit nominal), vitesse d'un vérin
+réglée à l'échappement (débit massique du limiteur / masse volumique de
+la chambre côté tige), effort d'un vérin à l'arrêt (p·A), séquence A+ A−
+qui s'enchaîne sans rester bloquée.
 
 ### 3.5 Validation
 
@@ -501,8 +554,9 @@ Ce que « directement intégrable » impose dès le premier commit :
    valider le moteur au-delà des calculs à la main, il faudra relever ces
    valeurs en faisant tourner Hydro+Pneu sur quelques montages corrigés
    (captures d'écran des instruments suffisent).
-2. **Pneumatique** : un seul sujet (le TP1, hydraulique). Le contenu de la
-   version 2 (composants, montages) est à définir.
+2. **Pneumatique** : un seul sujet (le TP1, hydraulique). Contenu proposé
+   le 17/12/2026 au §3.4 (montages classiques d'initiation), à confirmer
+   ou à remplacer par celui d'un sujet de TP.
 
 Réglé le 16/12/2026 :
 
@@ -612,3 +666,8 @@ Réglé le 16/12/2026 :
    sous-ensemble ; mise en page du texte par egui, courbes peintes hors
    écran par le panneau lui-même.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).
+7. Pneumatique (§3.4), par étapes : (a) catalogue, symboles ISO 1219 et
+   espace de travail Pneumatique (éditeur seul) ; (b) moteur : nœuds
+   pneumatiques, orifices ISO 6358, vérins, tests de validation ;
+   (c) pilotage, galets, cellules ET/OU, montages d'exemple ; (d) aide et
+   compte rendu.
