@@ -11,7 +11,8 @@ fn main() {
         let (col, row) = ((i % 6) as i32, (i / 6) as i32);
         c.add(kind.default_params(), GridPos::new(col * 30, row * 40));
     }
-    // Centres du 4/3 et commandes, côte à côte.
+    // Sous le catalogue : centres du 4/3, puis commandes.
+    let below = (ComponentKind::ALL.len() as i32 + 5) / 6 * 40;
     for (i, center) in ValveCenter::ALL.into_iter().enumerate() {
         c.add(
             Params::Valve43 {
@@ -28,7 +29,7 @@ fn main() {
                     },
                 },
             },
-            GridPos::new(i as i32 * 32, 170),
+            GridPos::new(i as i32 * 32, below),
         );
     }
     for (i, command) in Command::ALL.into_iter().skip(1).enumerate() {
@@ -43,7 +44,7 @@ fn main() {
                     },
                 },
             },
-            GridPos::new((i as i32 % 3) * 30, 190 + (i as i32 / 3) * 12),
+            GridPos::new((i as i32 % 3) * 30, below + 20 + (i as i32 / 3) * 12),
         );
     }
     std::fs::write(&out, hydropneu_symbols::svg::circuit_svg(&c)).expect("écriture");

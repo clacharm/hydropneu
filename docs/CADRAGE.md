@@ -666,8 +666,20 @@ Réglé le 16/12/2026 :
    sous-ensemble ; mise en page du texte par egui, courbes peintes hors
    écran par le panneau lui-même.
 6. Intégration dans le lanceur ELEXIA (feature `hydropneu`).
-7. Pneumatique (§3.4), par étapes : (a) catalogue, symboles ISO 1219 et
-   espace de travail Pneumatique (éditeur seul) ; (b) moteur : nœuds
+7. Pneumatique (§3.4), par étapes : (a) **fait (17/12/2026)** — catalogue,
+   symboles ISO 1219 et espace de travail Pneumatique (éditeur seul) :
+   source d'air, FRL, distributeurs 3/2 et 5/2 (orifices ISO 5599 ; 12, 14,
+   10 n'apparaissent qu'avec un pilotage pneumatique, ligne de pilotage qui
+   s'allonge quand le tiroir coulisse), réducteur de débit unidirectionnel,
+   cellules OU et ET, vérins simple et double effet, silencieux. Domaine
+   porté par l'orifice : `Pneumatic`, `Hydraulic`, ou `Fluid` pour le T, le
+   manomètre et le débitmètre (communs aux deux) ; l'air et l'huile ne se
+   relient pas, même par un T. Échappements 3 et 5 : laissés libres, ils
+   s'ouvrent à l'air (triangle ouvert, pas un défaut). Carte « Espace de
+   travail » : Hydraulique ou Pneumatique, enregistré dans le `.hpn`
+   (`workspace`, omis en hydraulique). Exemple `examples::pneumatique1`
+   (5/2 à bouton-poussoir, réglage de vitesse à l'échappement) ;
+   simulation refusée tant que le calcul n'est pas écrit ; (b) moteur : nœuds
    pneumatiques, orifices ISO 6358, vérins, tests de validation ;
    (c) pilotage, galets, cellules ET/OU, montages d'exemple ; (d) aide et
    compte rendu.

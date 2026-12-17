@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt;
 
-use crate::catalog::{ComponentKind, Params, PortDomain, ValveCenter, ValvePosition};
+use crate::catalog::{ComponentKind, Params, ValveCenter, ValvePosition};
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 
@@ -237,7 +237,7 @@ impl Simulation {
         let mut flat: HashMap<(ComponentId, &'static str), usize> = HashMap::new();
         for c in &circuit.components {
             for p in c.kind().ports() {
-                if p.domain == PortDomain::Hydraulic {
+                if p.domain.is_fluid() {
                     let n = flat.len();
                     flat.insert((c.id, p.id), n);
                 }
@@ -253,7 +253,7 @@ impl Simulation {
         let key = |r: &PortRef| {
             let c = circuit.component(r.component)?;
             let spec = c.kind().port(&r.port)?;
-            (spec.domain == PortDomain::Hydraulic).then_some((c.id, spec.id))
+            spec.domain.is_fluid().then_some((c.id, spec.id))
         };
         for conn in &circuit.connections {
             if let (Some(a), Some(b)) = (key(&conn.a), key(&conn.b)) {
@@ -742,7 +742,7 @@ impl Simulation {
         for el in &self.elements {
             Self::element_flows(&self.laws, el, &p, &self.u, &mut flows);
             for (k, spec) in el.params.kind().ports().iter().enumerate().take(4) {
-                if spec.domain == PortDomain::Hydraulic {
+                if spec.domain.is_fluid() {
                     self.port_flow.insert((el.id, spec.id), flows[k]);
                 }
             }

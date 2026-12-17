@@ -120,6 +120,9 @@ pub struct Circuit {
     /// Paramètres du calcul ; omis du fichier s'ils sont ceux par défaut.
     #[serde(default, skip_serializing_if = "crate::settings::Settings::is_default")]
     pub settings: crate::settings::Settings,
+    /// Espace de travail (catalogue du ruban) ; omis en hydraulique.
+    #[serde(default, skip_serializing_if = "crate::catalog::Workspace::is_hydraulic")]
+    pub workspace: crate::catalog::Workspace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,8 +153,14 @@ impl std::error::Error for CircuitError {}
 /// Défaut repéré par la vérification du schéma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Issue {
-    FreePort { tag: String, port: &'static str },
+    FreePort {
+        tag: String,
+        port: &'static str,
+    },
     NoTank,
+    NoAirSource,
+    /// Le calcul pneumatique n'est pas encore écrit (docs/CADRAGE.md §7).
+    PneumaticNotYet,
 }
 
 impl fmt::Display for Issue {
@@ -159,6 +168,8 @@ impl fmt::Display for Issue {
         match self {
             Issue::FreePort { tag, port } => write!(f, "{tag} : orifice libre ({port})"),
             Issue::NoTank => f.write_str("le circuit n'a pas de réservoir"),
+            Issue::NoAirSource => f.write_str("le circuit n'a pas de source d'air comprimé"),
+            Issue::PneumaticNotYet => f.write_str("le calcul pneumatique arrive à l'étape suivante : schéma seulement"),
         }
     }
 }
@@ -208,13 +219,42 @@ impl Circuit {
         let c = self
             .component(r.component)
             .ok_or(CircuitError::UnknownComponent(r.component))?;
-        c.kind()
-            .port(&r.port)
+        c.params
+            .ports()
+            .find(|p| p.id == r.port)
             .map(|p| p.domain)
             .ok_or_else(|| CircuitError::UnknownPort {
                 tag: c.tag.clone(),
                 port: r.port.clone(),
             })
+    }
+
+    /// Domaine d'un orifice ; pour un orifice « tout fluide » (T, appareil de
+    /// mesure), celui des conduites déjà raccordées au composant.
+    fn effective_domain(&self, r: &PortRef) -> Result<PortDomain, CircuitError> {
+        let d = self.port_domain(r)?;
+        if d != PortDomain::Fluid {
+            return Ok(d);
+        }
+        for conn in &self.connections {
+            for (mine, other) in [(&conn.a, &conn.b), (&conn.b, &conn.a)] {
+                if mine.component == r.component {
+                    if let Ok(o) = self.port_domain(other) {
+                        if o != PortDomain::Fluid {
+                            return Ok(o);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(d)
+    }
+
+    /// Domaine d'une conduite : celui de l'orifice qui n'est pas « tout
+    /// fluide » (`Fluid` si les deux le sont).
+    fn pipe_domain(&self, conn: &Connection) -> Option<PortDomain> {
+        let (a, b) = (self.port_domain(&conn.a).ok()?, self.port_domain(&conn.b).ok()?);
+        Some(if a == PortDomain::Fluid { b } else { a })
     }
 
     pub fn is_connected(&self, r: &PortRef) -> bool {
@@ -226,7 +266,7 @@ impl Circuit {
         if a == b {
             return Err(CircuitError::SamePort);
         }
-        if self.port_domain(&a)? != self.port_domain(&b)? {
+        if !self.effective_domain(&a)?.joins(self.effective_domain(&b)?) {
             return Err(CircuitError::DomainMismatch);
         }
         for r in [&a, &b] {
@@ -261,7 +301,7 @@ impl Circuit {
         after: Vec<GridPos>,
     ) -> Option<ComponentId> {
         let old = self.connections.get(index)?.clone();
-        if self.port_domain(&old.a).ok()? != PortDomain::Hydraulic {
+        if !self.port_domain(&old.a).ok()?.is_fluid() {
             return None;
         }
         let tee = self.add(Params::Tee, at);
@@ -294,7 +334,8 @@ impl Circuit {
             return None;
         }
         let old = self.connections.get(index)?.clone();
-        if self.port_domain(&old.a).ok()? != PortDomain::Hydraulic {
+        let fluid = self.pipe_domain(&old)?;
+        if !kind.port("in").is_some_and(|p| p.domain.joins(fluid)) {
             return None;
         }
         let id = self.add(params, at);
@@ -384,7 +425,7 @@ impl Circuit {
     pub fn issues(&self) -> Vec<Issue> {
         let mut issues = Vec::new();
         for c in &self.components {
-            for p in c.kind().ports() {
+            for p in c.params.ports().filter(|p| !p.vent) {
                 if !self.is_connected(&PortRef::new(c.id, p.id)) {
                     issues.push(Issue::FreePort {
                         tag: c.tag.clone(),
@@ -399,6 +440,16 @@ impl Circuit {
             .any(|c| c.kind().ports().iter().any(|p| p.domain == PortDomain::Hydraulic));
         if hydraulic && !self.components.iter().any(|c| c.kind() == ComponentKind::Tank) {
             issues.push(Issue::NoTank);
+        }
+        let pneumatic = self
+            .components
+            .iter()
+            .any(|c| c.kind().ports().iter().any(|p| p.domain == PortDomain::Pneumatic));
+        if pneumatic {
+            if !self.components.iter().any(|c| c.kind() == ComponentKind::AirSource) {
+                issues.push(Issue::NoAirSource);
+            }
+            issues.push(Issue::PneumaticNotYet);
         }
         issues
     }

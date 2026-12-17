@@ -538,7 +538,7 @@ fn place_instruments(circuit: &mut Circuit, records: &[Record], notes: &mut Vec<
                 && circuit
                     .component(conn.a.component)
                     .and_then(|c| c.kind().port(&conn.a.port))
-                    .is_some_and(|p| p.domain == hydropneu_core::PortDomain::Hydraulic)
+                    .is_some_and(|p| p.domain.is_fluid())
         });
         let Some(near) = near else {
             notes.push(format!(

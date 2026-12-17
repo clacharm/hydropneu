@@ -216,7 +216,7 @@ pub fn paint_symbol_icon(painter: &Painter, rect: Rect, kind: ComponentKind, pal
     let origin = rect.center() - center * scale;
     let mut icon_pal = *pal;
     icon_pal.canvas = Color32::TRANSPARENT;
-    let prims = sym::symbol(&kind.default_params(), Dynamic::default());
+    let prims = sym::symbol_in(&kind.default_params(), Dynamic::default(), |_| false);
     paint_prims(
         painter,
         &prims,
@@ -262,7 +262,7 @@ fn free_port_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<(PortRef, V)>
     let reach = (0.7 * tf.scale).max(7.0);
     let mut best: Option<(f32, PortRef, V)> = None;
     for c in &doc.circuit.components {
-        for spec in c.kind().ports() {
+        for spec in c.params.ports() {
             let port = PortRef::new(c.id, spec.id);
             if doc.circuit.is_connected(&port) {
                 continue;
@@ -286,7 +286,8 @@ pub struct PipeHit {
     /// Points de passage avant et après ce point.
     pub before: Vec<GridPos>,
     pub after: Vec<GridPos>,
-    pub hydraulic: bool,
+    /// Conduite de fluide (pas un arbre) : on peut y piquer.
+    pub fluid: bool,
 }
 
 /// Conduite sous un point de l'écran.
@@ -297,17 +298,17 @@ fn pipe_at(doc: &Document, tf: &Transform, p: Pos2) -> Option<PipeHit> {
         return None;
     }
     let conn = &doc.circuit.connections[near.index];
-    let hydraulic = doc
+    let fluid = doc
         .circuit
         .component(conn.a.component)
         .and_then(|c| c.kind().port(&conn.a.port))
-        .is_some_and(|s| s.domain == PortDomain::Hydraulic);
+        .is_some_and(|s| s.domain.is_fluid());
     Some(PipeHit {
         index: near.index,
         at: near.at,
         before: near.before,
         after: near.after,
-        hydraulic,
+        fluid,
     })
 }
 
@@ -326,7 +327,7 @@ fn finish_wire(doc: &mut Document, tf: &Transform, from: WireStart, end: Pos2) {
             .connect(a, b, Vec::new())
             .map(|_| "Conduite tracée.".to_owned())
             .map_err(|e| e.to_string()),
-        (WireStart::Port(a), None, Some(hit)) if hit.hydraulic => {
+        (WireStart::Port(a), None, Some(hit)) if hit.fluid => {
             match doc.circuit.insert_tee(hit.index, hit.at, hit.before, hit.after) {
                 Some(tee) => doc
                     .circuit
@@ -487,7 +488,7 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
     let wiring = matches!(doc.drag, Drag::Wire { .. });
     let r = (0.32 * tf.scale).clamp(2.5, 6.0);
     for c in &doc.circuit.components {
-        for spec in c.kind().ports() {
+        for spec in c.params.ports() {
             let port = PortRef::new(c.id, spec.id);
             if doc.circuit.is_connected(&port) {
                 continue;
@@ -497,8 +498,11 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
             if hovered == Some(&port) {
                 painter.circle(at, r * 1.6, pal.accent_soft, Stroke::new(1.5_f32, pal.accent));
             } else {
+                // Un échappement libre n'est pas un défaut : il s'ouvre à l'air.
                 let color = if wiring {
                     pal.accent
+                } else if spec.vent {
+                    pal.text_dim
                 } else {
                     pal.error.gamma_multiply(0.8)
                 };
@@ -585,7 +589,7 @@ fn paint_component(
     tf: &Transform,
     pal: &Palette,
     state: (bool, bool),
-    dynamic: Dynamic,
+    prims: Vec<sym::Prim>,
     bounds: Rect,
 ) {
     let (selected, hovered) = state;
@@ -606,7 +610,6 @@ fn paint_component(
             StrokeKind::Middle,
         );
     }
-    let prims = sym::symbol(&c.params, dynamic);
     paint_prims(painter, &prims, &|v| tf.to_screen(sym::to_world(c, v)), tf.scale, pal);
     if c.kind() != ComponentKind::Tee {
         let [_, y0, x1, _] = sym::world_bounds(c);
@@ -720,7 +723,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                         origin: to,
                         moved: false,
                     }
-                } else if let Some(hit) = pipe_at(doc, &tf, o).filter(|h| h.hydraulic) {
+                } else if let Some(hit) = pipe_at(doc, &tf, o).filter(|h| h.fluid) {
                     Drag::Wire {
                         from: WireStart::Pipe {
                             index: hit.index,
@@ -833,7 +836,15 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                 .map_or(0.0, |rod| rod.extension as f32),
             valve_shift: doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0),
         };
-        paint_component(&painter, c, &tf, pal, state, dynamic, shown_bounds(doc, c, &tf));
+        paint_component(
+            &painter,
+            c,
+            &tf,
+            pal,
+            state,
+            sym::component_symbol(&doc.circuit, c, dynamic),
+            shown_bounds(doc, c, &tf),
+        );
     }
     if let Some(run) = &doc.run {
         paint_instrument_values(&painter, doc, run, &tf, pal);
@@ -850,7 +861,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     );
 
     if let (Some(run), Some(hit), Some(pointer), Drag::None) = (&doc.run, &hover_pipe, resp.hover_pos(), &doc.drag) {
-        if hit.hydraulic {
+        if hit.fluid {
             pipe_bubble(ui.ctx(), pal, doc, run, hit.index, pointer);
         }
     }
@@ -859,7 +870,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         Drag::Pan => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
         Drag::Move { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Move),
         Drag::Wire { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
-        Drag::None if hover_port.is_some() || hover_pipe.as_ref().is_some_and(|h| h.hydraulic) => {
+        Drag::None if hover_port.is_some() || hover_pipe.as_ref().is_some_and(|h| h.fluid) => {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)
         }
         Drag::None if doc.hovered.is_some() => ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand),

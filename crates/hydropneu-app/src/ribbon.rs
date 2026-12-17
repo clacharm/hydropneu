@@ -1,7 +1,7 @@
 //! Ruban : onglets, groupes de commandes, recherche de commandes.
 
 use egui::{vec2, Align, Align2, FontId, Id, Key, Layout, Painter, Rect, RichText, Stroke, Ui};
-use hydropneu_core::{ComponentKind, Family};
+use hydropneu_core::{ComponentKind, Family, Workspace};
 use hydropneu_ui::widgets::{card, group_label, ribbon_button, ribbon_tab, vertical_rule};
 use hydropneu_ui::Palette;
 
@@ -36,6 +36,15 @@ impl RibbonTab {
     }
 }
 
+/// État de l'onglet Schéma.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SchemaState {
+    /// Catalogue proposé.
+    pub workspace: Workspace,
+    /// Un composant ou une conduite est sélectionné.
+    pub selection: bool,
+}
+
 /// État de l'onglet Mesures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MeasuresState {
@@ -50,6 +59,7 @@ pub fn commands() -> Vec<(String, Action)> {
         .iter()
         .map(|k| (format!("Insérer : {}", k.label()), Action::Insert(*k)))
         .collect();
+    list.extend(Workspace::ALL.map(|w| (format!("Espace de travail : {}", w.label()), Action::SetWorkspace(w))));
     list.extend(
         [
             ("Rotation du composant (R)", Action::Rotate),
@@ -182,7 +192,7 @@ fn group_with_menu(
 /// Composants en bouton dans le ruban ; les autres sont dans le menu de leur
 /// groupe (le ruban garde la largeur d'un écran portable).
 // Le raccord en T n'y est pas : il se pose en piquant une conduite.
-const IN_RIBBON: [ComponentKind; 11] = [
+const IN_RIBBON: [ComponentKind; 21] = [
     ComponentKind::ElectricMotor,
     ComponentKind::FixedPump,
     ComponentKind::Valve43,
@@ -194,6 +204,16 @@ const IN_RIBBON: [ComponentKind; 11] = [
     ComponentKind::Filter,
     ComponentKind::PressureGauge,
     ComponentKind::FlowMeter,
+    ComponentKind::AirSource,
+    ComponentKind::PneuValve32,
+    ComponentKind::PneuValve52,
+    ComponentKind::PneuFlowRestrictor,
+    ComponentKind::ShuttleValve,
+    ComponentKind::TwoPressureValve,
+    ComponentKind::PneuDoubleActingCylinder,
+    ComponentKind::PneuSingleActingCylinder,
+    ComponentKind::AirServiceUnit,
+    ComponentKind::Silencer,
 ];
 
 /// Ligne de menu : icône du symbole et nom complet.
@@ -218,12 +238,17 @@ fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind) -> egui:
     resp
 }
 
-fn schema_tab(ui: &mut Ui, pal: &Palette, selection: bool, action: &mut Option<Action>) {
+fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, action: &mut Option<Action>) {
+    let SchemaState { workspace, selection } = schema;
     for family in Family::ALL {
         let kinds: Vec<ComponentKind> = ComponentKind::ALL
             .into_iter()
-            .filter(|k| k.family() == family)
+            // Le raccord en T se pose en piquant une conduite.
+            .filter(|k| k.family() == family && k.in_workspace(workspace) && *k != ComponentKind::Tee)
             .collect();
+        if kinds.is_empty() {
+            continue;
+        }
         let mut chosen = None;
         let buttons = |ui: &mut Ui| {
             for kind in kinds.iter().filter(|k| IN_RIBBON.contains(k)) {
@@ -425,7 +450,7 @@ pub fn show(
     pal: &Palette,
     tab: &mut RibbonTab,
     query: &mut String,
-    selection: bool,
+    schema: SchemaState,
     sim: Status,
     measures: MeasuresState,
 ) -> Option<Action> {
@@ -486,7 +511,7 @@ pub fn show(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         match tab {
-                            RibbonTab::Schema => schema_tab(ui, pal, selection, &mut action),
+                            RibbonTab::Schema => schema_tab(ui, pal, schema, &mut action),
                             RibbonTab::Simulation => simulation_tab(ui, pal, sim, &mut action),
                             RibbonTab::Measures => measures_tab(ui, pal, measures, &mut action),
                             RibbonTab::View => view_tab(ui, pal, &mut action),

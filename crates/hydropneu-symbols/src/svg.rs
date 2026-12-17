@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use hydropneu_core::{Circuit, ComponentKind, PortDomain};
 
-use crate::{connection_route, symbol, to_world, world_bounds, Dynamic, Line, Paint, Prim, V};
+use crate::{component_symbol, connection_route, to_world, world_bounds, Dynamic, Line, Paint, Prim, V};
 
 /// Taille d'un pas de grille dans le dessin, en pixels (points en PDF).
 pub const UNIT: f32 = 10.0;
@@ -200,7 +200,7 @@ pub fn circuit_drawing(circuit: &Circuit) -> Drawing {
 
     for c in &circuit.components {
         let map = |v: V| to_px(to_world(c, v));
-        for p in symbol(&c.params, Dynamic::default()) {
+        for p in component_symbol(circuit, c, Dynamic::default()) {
             prim(&mut items, &p, &map);
         }
         if c.kind() != ComponentKind::Tee {

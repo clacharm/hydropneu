@@ -9,7 +9,7 @@ pub mod svg;
 
 use hydropneu_core::{
     Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, Rotation, Side, ValveCenter,
-    ValvePosition,
+    ValvePosition, Workspace,
 };
 
 /// Point dans le repère local, en pas de grille.
@@ -243,7 +243,8 @@ fn spring(x: f32, s: f32, y: f32, out: &mut Vec<Prim>) {
 }
 
 /// Commande d'un côté de distributeur, du bord `x` vers l'extérieur (`s` = ±1).
-fn command(cmd: Command, x: f32, s: f32, y: f32, out: &mut Vec<Prim>) {
+/// `air` : pilotage pneumatique (triangle ouvert).
+fn command(cmd: Command, x: f32, s: f32, y: f32, air: bool, out: &mut Vec<Prim>) {
     let at = |d: f32, dy: f32| [x + s * d, y + dy];
     match cmd {
         Command::None => {}
@@ -288,31 +289,111 @@ fn command(cmd: Command, x: f32, s: f32, y: f32, out: &mut Vec<Prim>) {
             out.push(seg(at(0.3, 0.9), at(1.5, -0.9), Line::Normal));
         }
         Command::Pilot => {
-            out.push(seg(at(2.8, 0.0), at(0.9, 0.0), Line::Dashed));
-            out.push(Prim::Polygon {
-                pts: vec![at(0.0, 0.0), at(0.9, -0.5), at(0.9, 0.5)],
-                fill: Paint::Ink,
-            });
+            out.push(seg(at(COMMAND_W, 0.0), at(0.9, 0.0), Line::Dashed));
+            let pts = vec![at(0.0, 0.0), at(0.9, -0.5), at(0.9, 0.5)];
+            if air {
+                out.push(Prim::Polygon {
+                    pts: pts.clone(),
+                    fill: Paint::Background,
+                });
+                out.push(Prim::Polyline {
+                    pts,
+                    closed: true,
+                    line: Line::Thin,
+                });
+            } else {
+                out.push(Prim::Polygon { pts, fill: Paint::Ink });
+            }
         }
     }
 }
 
-/// Un côté de distributeur : commande et ressort ; empilés s'il y a les deux.
-fn side(sd: Side, x: f32, s: f32, out: &mut Vec<Prim>) {
+/// Un côté de distributeur : commande et ressort ; empilés s'il y a les deux
+/// (un pilotage reste sur l'axe, en face de son orifice).
+fn side(sd: Side, x: f32, s: f32, air: bool, out: &mut Vec<Prim>) {
     match (sd.command, sd.spring) {
         (Command::None, false) => {}
         (Command::None, true) => spring(x, s, 0.0, out),
-        (cmd, false) => command(cmd, x, s, 0.0, out),
+        (cmd, false) => command(cmd, x, s, 0.0, air, out),
+        (Command::Pilot, true) => {
+            command(Command::Pilot, x, s, 0.0, air, out);
+            spring(x, s, 1.3, out);
+        }
         (cmd, true) => {
-            command(cmd, x, s, -0.9, out);
+            command(cmd, x, s, -0.9, air, out);
             spring(x, s, 1.1, out);
         }
     }
 }
 
 fn controls(c: &Controls, left: f32, right: f32, out: &mut Vec<Prim>) {
-    side(c.left, left, -1.0, out);
-    side(c.right, right, 1.0, out);
+    side(c.left, left, -1.0, false, out);
+    side(c.right, right, 1.0, false, out);
+}
+
+fn air_controls(c: &Controls, out: &mut Vec<Prim>) {
+    side(c.left, -6.0, -1.0, true, out);
+    side(c.right, 6.0, 1.0, true, out);
+}
+
+/// Cases d'un distributeur 3/2 : orifices 2 (ou A) en (1, -2), 1 (ou P) en
+/// (1, 2), 3 (ou T) en (5, 2) sur la case de repos (à droite).
+fn valve32_cells(normally_open: bool, actuated: bool, out: &mut Vec<Prim>) {
+    out.push(cell(-6.0, actuated));
+    out.push(cell(0.0, !actuated));
+    let (pa, at) = if normally_open { (1.0, -5.0) } else { (-5.0, 1.0) };
+    // Case 1→2 (alimentation vers l'utilisation, échappement obturé).
+    arrow([pa, 1.6], [pa, -1.6], Line::Normal, out);
+    blocked(pa + 4.0, 2.0, out);
+    // Case 2→3 (utilisation à l'échappement, alimentation obturée).
+    arrow([at, -1.6], [at + 4.0, 1.6], Line::Normal, out);
+    blocked(at, 2.0, out);
+}
+
+/// Cercle de rayon `r` (centre `c`) au fond masquant.
+fn disc(c: V, r: f32, line: Line) -> Prim {
+    Prim::Circle {
+        c,
+        r,
+        line,
+        fill: Some(Paint::Background),
+    }
+}
+
+/// Triangle ouvert (énergie pneumatique) de pointe `tip`, de base à `base`
+/// le long de l'axe vertical, demi-largeur 0,6.
+fn open_triangle(tip: V, base_y: f32, out: &mut Vec<Prim>) {
+    let pts = vec![tip, [tip[0] - 0.6, base_y], [tip[0] + 0.6, base_y]];
+    out.push(Prim::Polygon {
+        pts: pts.clone(),
+        fill: Paint::Background,
+    });
+    out.push(Prim::Polyline {
+        pts,
+        closed: true,
+        line: Line::Thin,
+    });
+}
+
+/// Symbole d'un composant avec ses échappements laissés libres (triangle
+/// ouvert sous l'orifice, ISO 1219) ; `connected` dit si un orifice est relié.
+pub fn symbol_in(params: &Params, dynamic: Dynamic, connected: impl Fn(&str) -> bool) -> Vec<Prim> {
+    let mut out = symbol(params, dynamic);
+    let kind = params.kind();
+    for p in kind.ports().iter().filter(|p| p.vent && !connected(p.id)) {
+        if let Some([x, y]) = port_offset(kind, p.id) {
+            out.push(seg([x, y], [x, y + 0.5], Line::Normal));
+            open_triangle([x, y + 1.6], y + 0.5, &mut out);
+        }
+    }
+    out
+}
+
+/// Symbole d'un composant du schéma (échappements libres compris).
+pub fn component_symbol(circuit: &Circuit, c: &Component, dynamic: Dynamic) -> Vec<Prim> {
+    symbol_in(&c.params, dynamic, |port| {
+        circuit.is_connected(&hydropneu_core::PortRef::new(c.id, port))
+    })
 }
 
 /// Primitives du symbole d'un composant.
@@ -399,7 +480,7 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
                 fill: Paint::Ink,
             });
         }
-        Params::SingleActingCylinder { load_mass_kg, .. } => {
+        Params::SingleActingCylinder { load_mass_kg, .. } | Params::PneuSingleActingCylinder { load_mass_kg, .. } => {
             let piston_y = cylinder(dynamic, *load_mass_kg, &mut out);
             // Ressort de rappel dans la chambre côté tige (de l'aération au piston).
             let top = -8.0;
@@ -420,6 +501,11 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             out.push(polyline(&pts, Line::Thin));
         }
         Params::DoubleActingCylinder {
+            load_mass_kg,
+            cushioned,
+            ..
+        }
+        | Params::PneuDoubleActingCylinder {
             load_mass_kg,
             cushioned,
             ..
@@ -462,17 +548,88 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             actuated,
             controls: c,
         } => {
+            valve32_cells(*normally_open, *actuated, &mut out);
+            controls(c, -6.0, 6.0, &mut out);
+        }
+        Params::PneuValve32 {
+            normally_open,
+            actuated,
+            controls: c,
+        } => {
+            valve32_cells(*normally_open, *actuated, &mut out);
+            air_controls(c, &mut out);
+        }
+        Params::PneuValve52 { actuated, controls: c } => {
             out.push(cell(-6.0, *actuated));
             out.push(cell(0.0, !*actuated));
-            // Orifices sur la case de repos : A (1, -2), P (1, 2), T (5, 2).
-            let (pa, at) = if *normally_open { (1.0, -5.0) } else { (-5.0, 1.0) };
-            // Case P→A (A ouvert sur P, T obturé).
-            arrow([pa, 1.6], [pa, -1.6], Line::Normal, &mut out);
-            blocked(pa + 4.0, 2.0, &mut out);
-            // Case A→T (P obturé).
-            arrow([at, -1.6], [at + 4.0, 1.6], Line::Normal, &mut out);
-            blocked(at, 2.0, &mut out);
-            controls(c, -6.0, 6.0, &mut out);
+            // Case de repos (droite) : 1→2, 4→5, 3 obturé. Orifices : 4 (1, -2),
+            // 2 (5, -2), 5 (1, 2), 1 (3, 2), 3 (5, 2).
+            arrow([3.0, 1.6], [5.0, -1.6], Line::Normal, &mut out);
+            arrow([1.0, -1.6], [1.0, 1.6], Line::Normal, &mut out);
+            blocked(5.0, 2.0, &mut out);
+            // Case actionnée (gauche) : 1→4, 2→3, 5 obturé.
+            arrow([-3.0, 1.6], [-5.0, -1.6], Line::Normal, &mut out);
+            arrow([-1.0, -1.6], [-1.0, 1.6], Line::Normal, &mut out);
+            blocked(-5.0, 2.0, &mut out);
+            air_controls(c, &mut out);
+        }
+        Params::AirSource { .. } => {
+            out.push(seg([0.0, -3.0], [0.0, -1.6], Line::Normal));
+            out.push(disc([0.0, 0.0], 1.6, Line::Normal));
+            out.push(Prim::Circle {
+                c: [0.0, 0.0],
+                r: 0.35,
+                line: Line::Thin,
+                fill: Some(Paint::Ink),
+            });
+        }
+        Params::AirServiceUnit { .. } => {
+            // Symbole simplifié : boîtier, filtre, régulateur réglable, manomètre.
+            inline_stubs(2.0, &mut out);
+            out.push(rect([-2.0, -2.0], [2.0, 2.0], Line::Normal, Some(Paint::Background)));
+            let diamond = vec![[0.0, -1.3], [1.3, 0.0], [0.0, 1.3], [-1.3, 0.0]];
+            out.push(Prim::Polyline {
+                pts: diamond,
+                closed: true,
+                line: Line::Thin,
+            });
+            out.push(seg([-1.3, 0.0], [1.3, 0.0], Line::Dashed));
+            arrow([-1.6, 1.6], [1.6, -1.6], Line::Thin, &mut out);
+            out.push(seg([2.0, 0.0], [2.6, 0.0], Line::Thin));
+            out.push(disc([3.4, 0.0], 0.8, Line::Thin));
+            arrow([2.95, 0.45], [3.85, -0.45], Line::Thin, &mut out);
+        }
+        Params::PneuFlowRestrictor { .. } => {
+            restriction(&mut out);
+            bypass_check_valve(3.2, 2.4, &mut out);
+        }
+        Params::ShuttleValve | Params::TwoPressureValve => {
+            // Entrées a et b aux extrémités, sortie au milieu du dessus.
+            out.push(seg([-3.0, 0.0], [-2.0, 0.0], Line::Normal));
+            out.push(seg([2.0, 0.0], [3.0, 0.0], Line::Normal));
+            out.push(seg([0.0, -2.0], [0.0, -1.2], Line::Normal));
+            out.push(rect([-2.0, -1.2], [2.0, 1.2], Line::Normal, Some(Paint::Background)));
+            for s in [-1.0_f32, 1.0] {
+                // Sièges en V ouverts vers le centre.
+                out.push(polyline(
+                    &[[1.0 * s, -0.9], [1.6 * s, 0.0], [1.0 * s, 0.9]],
+                    Line::Normal,
+                ));
+            }
+            if matches!(params, Params::ShuttleValve) {
+                // OU : une bille qui ferme l'entrée la plus faible.
+                out.push(disc([0.0, 0.0], 0.6, Line::Normal));
+            } else {
+                // ET : deux clapets reliés, l'entrée seule ferme son propre passage.
+                out.push(rect([-1.0, -0.45], [1.0, 0.45], Line::Normal, Some(Paint::Background)));
+            }
+        }
+        Params::Silencer => {
+            out.push(seg([0.0, 0.0], [0.0, 0.6], Line::Normal));
+            out.push(rect([-1.0, 0.6], [1.0, 2.6], Line::Normal, Some(Paint::Background)));
+            for x in [-0.5_f32, 0.0, 0.5] {
+                out.push(seg([x, 0.9], [x, 2.3], Line::Thin));
+            }
         }
         Params::Valve42 { actuated, controls: c } => {
             out.push(cell(-6.0, *actuated));
@@ -582,6 +739,17 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
     }
     if dynamic.valve_shift != 0.0 && !cells(params.kind()).is_empty() {
         out.iter_mut().for_each(|p| translate(p, dynamic.valve_shift));
+        // Les orifices de pilotage restent en place : la ligne s'allonge.
+        if let Some(c) = params
+            .controls()
+            .filter(|_| params.kind().in_workspace(Workspace::Pneumatic))
+        {
+            for (sd, x) in [(c.left, -6.0 - COMMAND_W), (c.right, 6.0 + COMMAND_W)] {
+                if sd.command == Command::Pilot {
+                    out.push(seg([x, 0.0], [x + dynamic.valve_shift, 0.0], Line::Dashed));
+                }
+            }
+        }
     }
     out
 }
@@ -637,7 +805,11 @@ fn check(out: &mut Vec<Prim>) {
 fn cells(kind: ComponentKind) -> &'static [f32] {
     match kind {
         ComponentKind::Valve43 => &[-9.0, -3.0, 3.0],
-        ComponentKind::Valve22 | ComponentKind::Valve32 | ComponentKind::Valve42 => &[-6.0, 0.0],
+        ComponentKind::Valve22
+        | ComponentKind::Valve32
+        | ComponentKind::Valve42
+        | ComponentKind::PneuValve32
+        | ComponentKind::PneuValve52 => &[-6.0, 0.0],
         _ => &[],
     }
 }
@@ -756,6 +928,25 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
             "out",
         ) => [0.0, 3.0],
         (K::Tee, "1" | "2" | "3") => [0.0, 0.0],
+        (K::AirSource, "out") => [0.0, -3.0],
+        (K::AirServiceUnit | K::PneuFlowRestrictor, "in") => [0.0, -3.0],
+        (K::AirServiceUnit | K::PneuFlowRestrictor, "out") => [0.0, 3.0],
+        (K::PneuValve32, "2") => [1.0, -2.0],
+        (K::PneuValve32, "1") => [1.0, 2.0],
+        (K::PneuValve32, "3") => [5.0, 2.0],
+        (K::PneuValve32, "12") | (K::PneuValve52, "14") => [-9.0, 0.0],
+        (K::PneuValve32, "10") | (K::PneuValve52, "12") => [9.0, 0.0],
+        (K::PneuValve52, "4") => [1.0, -2.0],
+        (K::PneuValve52, "2") => [5.0, -2.0],
+        (K::PneuValve52, "5") => [1.0, 2.0],
+        (K::PneuValve52, "1") => [3.0, 2.0],
+        (K::PneuValve52, "3") => [5.0, 2.0],
+        (K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder, "cap") => [2.0, 7.0],
+        (K::PneuDoubleActingCylinder, "rod") => [2.0, -7.0],
+        (K::ShuttleValve | K::TwoPressureValve, "a") => [-3.0, 0.0],
+        (K::ShuttleValve | K::TwoPressureValve, "b") => [3.0, 0.0],
+        (K::ShuttleValve | K::TwoPressureValve, "out") => [0.0, -2.0],
+        (K::Silencer, "port") => [0.0, 0.0],
         _ => return None,
     };
     Some(v)
@@ -783,6 +974,13 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::Tee => [-0.8, -0.8, 0.8, 0.8],
         K::PressureGauge => [-1.8, -3.2, 1.8, 2.0],
         K::FlowMeter => [-1.8, -3.0, 1.8, 3.0],
+        K::AirSource => [-1.6, -3.0, 1.6, 1.6],
+        K::AirServiceUnit => [-2.0, -3.0, 4.2, 3.0],
+        K::PneuValve32 | K::PneuValve52 => [-9.0, -2.0, 9.0, 3.6],
+        K::PneuFlowRestrictor => [-1.6, -3.0, 4.1, 3.0],
+        K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
+        K::ShuttleValve | K::TwoPressureValve => [-3.0, -2.0, 3.0, 1.2],
+        K::Silencer => [-1.0, 0.0, 1.0, 2.6],
     }
 }
 
@@ -808,8 +1006,17 @@ pub fn port_axis(kind: ComponentKind, port: &str, rotation: Rotation) -> Option<
     let local = match (kind, port) {
         (K::Tee, _) => return None,
         (K::ElectricMotor | K::ThermalEngine | K::FixedPump, "shaft") => Axis::Horizontal,
-        (K::DoubleActingCylinder | K::SingleActingCylinder | K::DoubleRodCylinder, _) => Axis::Horizontal,
+        (
+            K::DoubleActingCylinder
+            | K::SingleActingCylinder
+            | K::DoubleRodCylinder
+            | K::PneuSingleActingCylinder
+            | K::PneuDoubleActingCylinder,
+            _,
+        ) => Axis::Horizontal,
         (K::PilotCheckValve, "X") => Axis::Horizontal,
+        (K::PneuValve32, "12" | "10") | (K::PneuValve52, "14" | "12") => Axis::Horizontal,
+        (K::ShuttleValve | K::TwoPressureValve, "a" | "b") => Axis::Horizontal,
         _ => Axis::Vertical,
     };
     Some(match rotation {
@@ -1124,10 +1331,10 @@ mod tests {
             for spring in [false, true] {
                 let sd = Side { command: cmd, spring };
                 let mut out = Vec::new();
-                side(sd, -6.0, -1.0, &mut out);
+                side(sd, -6.0, -1.0, false, &mut out);
                 assert!(!out.is_empty());
                 let mut right = Vec::new();
-                side(sd, 6.0, 1.0, &mut right);
+                side(sd, 6.0, 1.0, false, &mut right);
                 assert_eq!(out.len(), right.len(), "{cmd:?}");
             }
         }
@@ -1153,7 +1360,14 @@ mod tests {
     #[test]
     fn the_active_cell_slides_under_the_ports() {
         use ComponentKind as K;
-        for kind in [K::Valve43, K::Valve42, K::Valve32, K::Valve22] {
+        for kind in [
+            K::Valve43,
+            K::Valve42,
+            K::Valve32,
+            K::Valve22,
+            K::PneuValve32,
+            K::PneuValve52,
+        ] {
             let mut params = kind.default_params();
             let n = cells(kind).len();
             for cell in 0..n {
@@ -1161,7 +1375,12 @@ mod tests {
                 let shift = valve_shift(&params);
                 // La case active, décalée, couvre maintenant les orifices.
                 let x0 = cells(kind)[cell] + shift;
-                for port in kind.ports() {
+                // Les pilotages restent hors des cases.
+                for port in kind
+                    .ports()
+                    .iter()
+                    .filter(|p| port_axis(kind, p.id, Rotation::R0) == Some(Axis::Vertical))
+                {
                     let [x, _] = port_offset(kind, port.id).unwrap();
                     assert!(x > x0 && x < x0 + 6.0, "{kind:?} case {cell} : orifice {}", port.id);
                 }
@@ -1177,6 +1396,35 @@ mod tests {
             }
         }
         assert_eq!(valve_shift(&K::FixedPump.default_params()), 0.0);
+    }
+
+    #[test]
+    fn free_exhausts_are_drawn() {
+        let p = ComponentKind::PneuValve52.default_params();
+        let all = symbol_in(&p, Dynamic::default(), |_| false).len();
+        let none = symbol_in(&p, Dynamic::default(), |_| true).len();
+        assert_eq!(all - none, 2 * 3);
+        assert_eq!(none, symbol(&p, Dynamic::default()).len());
+    }
+
+    #[test]
+    fn pilot_lines_stretch_when_the_body_slides() {
+        let mut p = ComponentKind::PneuValve52.default_params();
+        *p.controls_mut().unwrap() = hydropneu_core::ControlPreset::DoublePilot.controls(false);
+        p.set_cell(0);
+        let shift = valve_shift(&p);
+        assert_eq!(shift, 6.0);
+        let moved = symbol(
+            &p,
+            Dynamic {
+                valve_shift: shift,
+                ..Dynamic::default()
+            },
+        );
+        let stretch = [-9.0, 0.0];
+        assert!(moved
+            .iter()
+            .any(|q| matches!(q, Prim::Segment { a, .. } if *a == stretch)));
     }
 
     #[test]

@@ -19,7 +19,7 @@ mod settings_window;
 mod simulation;
 
 use egui::{vec2, Align, Frame, Key, Layout, Margin, RichText, Sense, Ui};
-use hydropneu_core::{examples, Circuit, ComponentKind, Issue};
+use hydropneu_core::{examples, Circuit, ComponentKind, Issue, Workspace};
 use hydropneu_ui::widgets::{bar_button, card, doc_tab, TabAction};
 use hydropneu_ui::{Palette, ThemeKind};
 
@@ -64,6 +64,8 @@ pub enum Action {
     ExportPdf,
     /// Exporter les mesures enregistrées en CSV.
     ExportCsv,
+    /// Changer d'espace de travail (catalogue du ruban) du montage actif.
+    SetWorkspace(Workspace),
 }
 
 /// Compte rendu d'un import Hydro+Pneu, affiché jusqu'à fermeture.
@@ -190,15 +192,26 @@ impl HydroPneuApp {
             }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    workspace_card(ui, &pal);
                     let doc = self.docs.get(self.active);
+                    let workspace = doc.map(|d| d.circuit.workspace).unwrap_or_default();
+                    if let Some(a) = workspace_card(ui, &pal, workspace) {
+                        actions.push(a);
+                    }
                     let selection = doc.is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
                     let measures = ribbon::MeasuresState {
                         curves_open: self.curves_open,
                         recorded: doc.and_then(Document::recording).is_some_and(|r| !r.is_empty()),
                     };
                     let before = self.tab;
-                    if let Some(a) = ribbon::show(ui, &pal, &mut self.tab, &mut self.query, selection, sim, measures) {
+                    if let Some(a) = ribbon::show(
+                        ui,
+                        &pal,
+                        &mut self.tab,
+                        &mut self.query,
+                        ribbon::SchemaState { workspace, selection },
+                        sim,
+                        measures,
+                    ) {
                         actions.push(a);
                     }
                     // L'onglet Mesures montre les courbes.
@@ -668,6 +681,20 @@ impl HydroPneuApp {
                 self.theme = self.theme.toggled();
                 return;
             }
+            Action::SetWorkspace(w) => {
+                if let Some(doc) = self.docs.get_mut(self.active) {
+                    doc.circuit.workspace = w;
+                }
+                self.status = match w {
+                    Workspace::Hydraulic => "Espace de travail Hydraulique : composants hydrauliques dans le ruban.",
+                    Workspace::Pneumatic => {
+                        "Espace de travail Pneumatique : composants pneumatiques dans le ruban (calcul à venir)."
+                    }
+                }
+                .to_owned();
+                self.tab = RibbonTab::Schema;
+                return;
+            }
             Action::NewDocument => {
                 self.untitled += 1;
                 let name = format!("Sans titre {}", self.untitled);
@@ -812,7 +839,8 @@ impl HydroPneuApp {
             | Action::ToggleCurves
             | Action::ToggleCurvesFull
             | Action::ExportPdf
-            | Action::ExportCsv => {}
+            | Action::ExportCsv
+            | Action::SetWorkspace(_) => {}
         }
     }
 
@@ -951,27 +979,37 @@ impl HydroPneuApp {
     }
 }
 
-/// Carte « espace de travail » à gauche du ruban, comme « Conception » dans SolidCraft.
-fn workspace_card(ui: &mut Ui, pal: &Palette) {
+/// Carte « espace de travail » à gauche du ruban, comme « Conception » dans
+/// SolidCraft : elle choisit le catalogue du ruban pour le montage actif.
+fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace) -> Option<Action> {
+    let mut action = None;
     card(pal).show(ui, |ui| {
         ui.set_width(120.0);
         ui.set_height(112.0);
         ui.vertical_centered(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-            canvas::paint_symbol_icon(ui.painter(), rect, ComponentKind::FixedPump, pal);
-            ui.label(RichText::new("Hydraulique").strong().size(16.0));
+            let icon = match current {
+                Workspace::Hydraulic => ComponentKind::FixedPump,
+                Workspace::Pneumatic => ComponentKind::AirSource,
+            };
+            canvas::paint_symbol_icon(ui.painter(), rect, icon, pal);
+            ui.label(RichText::new(current.label()).strong().size(16.0));
             ui.menu_button(
                 RichText::new("Espace de travail ⏷").size(12.5).color(pal.text_dim),
                 |ui| {
-                    let _ = ui.selectable_label(true, "Hydraulique");
-                    ui.add_enabled(false, egui::Button::new("Pneumatique"))
-                        .on_disabled_hover_text("Version 2");
+                    for w in Workspace::ALL {
+                        if ui.selectable_label(w == current, w.label()).clicked() {
+                            action = Some(Action::SetWorkspace(w));
+                            ui.close();
+                        }
+                    }
                     ui.add_enabled(false, egui::Button::new("Électro-hydraulique"))
                         .on_disabled_hover_text("Montages mixtes avec ELEN et ENER (docs/CADRAGE.md §3.6)");
                 },
             );
         });
     });
+    action
 }
 
 /// Légende des couleurs de pression, en bas à gauche du schéma.
@@ -1272,6 +1310,12 @@ mod tests {
         app.docs[0].run.as_mut().unwrap().running = false;
         app.tab = RibbonTab::Measures;
         app.curves_open = true;
+        // Montage pneumatique d'exemple, schéma seul.
+        if std::env::var("HYDROPNEU_PNEU").is_ok() {
+            app.docs[0] = Document::new(examples::pneumatique1());
+            app.tab = RibbonTab::Schema;
+            app.curves_open = false;
+        }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
         if std::env::var("HYDROPNEU_FULL").is_ok() {
             app.curves_full = true;

@@ -1,7 +1,7 @@
 //! Catalogue des composants : nature, orifices, paramètres par défaut.
 //!
 //! Version 1 : les composants des montages du TP1 et de leurs corrigés
-//! (docs/CADRAGE.md §1 et §2.4).
+//! (docs/CADRAGE.md §1 et §2.4). Pneumatique : premier lot du §3.4.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,41 @@ pub enum ComponentKind {
     Tee,
     PressureGauge,
     FlowMeter,
+    AirSource,
+    AirServiceUnit,
+    PneuValve32,
+    PneuValve52,
+    PneuFlowRestrictor,
+    PneuSingleActingCylinder,
+    PneuDoubleActingCylinder,
+    ShuttleValve,
+    TwoPressureValve,
+    Silencer,
+}
+
+/// Espace de travail : le catalogue que propose le ruban. Un montage garde le
+/// sien (champ `workspace` du `.hpn`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Workspace {
+    #[default]
+    Hydraulic,
+    Pneumatic,
+}
+
+impl Workspace {
+    pub const ALL: [Workspace; 2] = [Workspace::Hydraulic, Workspace::Pneumatic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Workspace::Hydraulic => "Hydraulique",
+            Workspace::Pneumatic => "Pneumatique",
+        }
+    }
+
+    pub fn is_hydraulic(&self) -> bool {
+        *self == Workspace::Hydraulic
+    }
 }
 
 /// Famille d'un composant (groupes du ruban).
@@ -43,6 +78,8 @@ pub enum Family {
     Blocking,
     Pressure,
     Flow,
+    /// Cellules logiques pneumatiques (OU, ET).
+    Logic,
     Actuators,
     Conditioning,
     Fittings,
@@ -50,12 +87,13 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 9] = [
+    pub const ALL: [Family; 10] = [
         Family::Sources,
         Family::Distribution,
         Family::Blocking,
         Family::Pressure,
         Family::Flow,
+        Family::Logic,
         Family::Actuators,
         Family::Conditioning,
         Family::Fittings,
@@ -69,6 +107,7 @@ impl Family {
             Family::Blocking => "Clapets",
             Family::Pressure => "Pression",
             Family::Flow => "Débit",
+            Family::Logic => "Logique",
             Family::Actuators => "Actionneurs",
             Family::Conditioning => "Conditionnement",
             Family::Fittings => "Raccords",
@@ -82,8 +121,28 @@ impl Family {
 #[serde(rename_all = "snake_case")]
 pub enum PortDomain {
     Hydraulic,
+    Pneumatic,
+    /// Huile ou air : prend le domaine de la conduite (raccord en T,
+    /// manomètre, débitmètre).
+    Fluid,
     /// Arbre en rotation (moteur ↔ pompe).
     Mechanical,
+}
+
+impl PortDomain {
+    /// Vrai pour un orifice où passe un fluide (huile ou air).
+    pub fn is_fluid(self) -> bool {
+        self != PortDomain::Mechanical
+    }
+
+    /// Deux orifices de ces domaines peuvent-ils être reliés ?
+    pub fn joins(self, other: PortDomain) -> bool {
+        match (self, other) {
+            (PortDomain::Mechanical, o) | (o, PortDomain::Mechanical) => o == PortDomain::Mechanical,
+            (PortDomain::Fluid, _) | (_, PortDomain::Fluid) => true,
+            (a, b) => a == b,
+        }
+    }
 }
 
 /// Orifice (ou arbre) d'un composant.
@@ -92,21 +151,41 @@ pub struct PortSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub domain: PortDomain,
+    /// Échappement : laissé libre, il s'ouvre à l'atmosphère (orifices 3 et 5
+    /// d'un distributeur pneumatique) ; on peut y raccorder un silencieux ou
+    /// un réducteur de débit.
+    pub vent: bool,
 }
 
-const fn hyd(id: &'static str, label: &'static str) -> PortSpec {
+const fn port(id: &'static str, label: &'static str, domain: PortDomain) -> PortSpec {
     PortSpec {
         id,
         label,
-        domain: PortDomain::Hydraulic,
+        domain,
+        vent: false,
     }
 }
 
-const SHAFT: PortSpec = PortSpec {
-    id: "shaft",
-    label: "arbre",
-    domain: PortDomain::Mechanical,
-};
+const fn hyd(id: &'static str, label: &'static str) -> PortSpec {
+    port(id, label, PortDomain::Hydraulic)
+}
+
+const fn air(id: &'static str, label: &'static str) -> PortSpec {
+    port(id, label, PortDomain::Pneumatic)
+}
+
+const fn fluid(id: &'static str, label: &'static str) -> PortSpec {
+    port(id, label, PortDomain::Fluid)
+}
+
+const fn exhaust(id: &'static str, label: &'static str) -> PortSpec {
+    PortSpec {
+        vent: true,
+        ..air(id, label)
+    }
+}
+
+const SHAFT: PortSpec = port("shaft", "arbre", PortDomain::Mechanical);
 
 const MOTOR_PORTS: &[PortSpec] = &[SHAFT];
 const PUMP_PORTS: &[PortSpec] = &[SHAFT, hyd("in", "aspiration"), hyd("out", "refoulement")];
@@ -120,10 +199,37 @@ const VALVE32_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("T", "T"), hyd("A", "A")
 const VALVE22_PORTS: &[PortSpec] = &[hyd("P", "P"), hyd("A", "A")];
 const INLINE_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sortie")];
 const PILOT_CHECK_PORTS: &[PortSpec] = &[hyd("in", "entrée"), hyd("out", "sortie"), hyd("X", "pilotage X")];
-const TEE_PORTS: &[PortSpec] = &[hyd("1", "voie 1"), hyd("2", "voie 2"), hyd("3", "voie 3")];
+const TEE_PORTS: &[PortSpec] = &[fluid("1", "voie 1"), fluid("2", "voie 2"), fluid("3", "voie 3")];
+const GAUGE_PORTS: &[PortSpec] = &[fluid("port", "orifice")];
+const FLOW_METER_PORTS: &[PortSpec] = &[fluid("in", "entrée"), fluid("out", "sortie")];
+const AIR_SOURCE_PORTS: &[PortSpec] = &[air("out", "sortie")];
+const AIR_ONE_PORT: &[PortSpec] = &[air("port", "orifice")];
+const AIR_INLINE_PORTS: &[PortSpec] = &[air("in", "entrée"), air("out", "sortie")];
+/// Orifices ISO 5599 : 1 alimentation, 2 et 4 utilisations, 3 et 5
+/// échappements, 12 / 14 / 10 pilotages (présents si la commande de ce côté
+/// est un pilotage pneumatique, voir [`Params::has_port`]).
+const PNEU_VALVE32_PORTS: &[PortSpec] = &[
+    air("1", "1 (alimentation)"),
+    air("2", "2 (utilisation)"),
+    exhaust("3", "3 (échappement)"),
+    air("12", "pilotage gauche"),
+    air("10", "pilotage droit"),
+];
+const PNEU_VALVE52_PORTS: &[PortSpec] = &[
+    air("1", "1 (alimentation)"),
+    air("2", "2 (utilisation)"),
+    air("4", "4 (utilisation)"),
+    exhaust("3", "3 (échappement)"),
+    exhaust("5", "5 (échappement)"),
+    air("14", "pilotage 14"),
+    air("12", "pilotage 12"),
+];
+const PNEU_CYLINDER_PORTS: &[PortSpec] = &[air("cap", "chambre côté fond"), air("rod", "chambre côté tige")];
+const PNEU_SINGLE_ACTING_PORTS: &[PortSpec] = &[air("cap", "chambre côté fond")];
+const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 25] = [
+    pub const ALL: [ComponentKind; 35] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -149,6 +255,16 @@ impl ComponentKind {
         ComponentKind::Tee,
         ComponentKind::PressureGauge,
         ComponentKind::FlowMeter,
+        ComponentKind::AirSource,
+        ComponentKind::AirServiceUnit,
+        ComponentKind::PneuValve32,
+        ComponentKind::PneuValve52,
+        ComponentKind::PneuFlowRestrictor,
+        ComponentKind::ShuttleValve,
+        ComponentKind::TwoPressureValve,
+        ComponentKind::PneuDoubleActingCylinder,
+        ComponentKind::PneuSingleActingCylinder,
+        ComponentKind::Silencer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -178,6 +294,16 @@ impl ComponentKind {
             ComponentKind::Tee => "Raccord en T",
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
+            ComponentKind::AirSource => "Source d'air comprimé",
+            ComponentKind::AirServiceUnit => "Unité de conditionnement (FRL)",
+            ComponentKind::PneuValve32 => "Distributeur pneumatique 3/2",
+            ComponentKind::PneuValve52 => "Distributeur pneumatique 5/2",
+            ComponentKind::PneuFlowRestrictor => "Réducteur de débit unidirectionnel",
+            ComponentKind::PneuSingleActingCylinder => "Vérin pneumatique simple effet",
+            ComponentKind::PneuDoubleActingCylinder => "Vérin pneumatique double effet",
+            ComponentKind::ShuttleValve => "Cellule OU (sélecteur de circuit)",
+            ComponentKind::TwoPressureValve => "Cellule ET",
+            ComponentKind::Silencer => "Silencieux",
         }
     }
 
@@ -209,6 +335,16 @@ impl ComponentKind {
             ComponentKind::Tee => "Raccord T",
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
+            ComponentKind::AirSource => "Source\nd'air",
+            ComponentKind::AirServiceUnit => "FRL",
+            ComponentKind::PneuValve32 => "Distributeur\n3/2",
+            ComponentKind::PneuValve52 => "Distributeur\n5/2",
+            ComponentKind::PneuFlowRestrictor => "Réducteur\nde débit",
+            ComponentKind::PneuSingleActingCylinder => "Vérin\nsimple effet",
+            ComponentKind::PneuDoubleActingCylinder => "Vérin\ndouble effet",
+            ComponentKind::ShuttleValve => "Cellule\nOU",
+            ComponentKind::TwoPressureValve => "Cellule\nET",
+            ComponentKind::Silencer => "Silencieux",
         }
     }
 
@@ -237,6 +373,30 @@ impl ComponentKind {
             ComponentKind::Tee => "T",
             ComponentKind::PressureGauge => "MA",
             ComponentKind::FlowMeter => "DB",
+            ComponentKind::AirSource => "SA",
+            ComponentKind::AirServiceUnit => "FRL",
+            ComponentKind::PneuValve32 | ComponentKind::PneuValve52 => "DIS",
+            ComponentKind::PneuFlowRestrictor => "RDU",
+            ComponentKind::PneuSingleActingCylinder => "VSE",
+            ComponentKind::PneuDoubleActingCylinder => "VDE",
+            ComponentKind::ShuttleValve => "OU",
+            ComponentKind::TwoPressureValve => "ET",
+            ComponentKind::Silencer => "SIL",
+        }
+    }
+
+    /// Composant proposé dans le ruban de cet espace de travail (raccord en
+    /// T et appareils de mesure : dans les deux).
+    pub fn in_workspace(self, workspace: Workspace) -> bool {
+        match self
+            .ports()
+            .iter()
+            .find(|p| p.domain != PortDomain::Mechanical)
+            .map(|p| p.domain)
+        {
+            Some(PortDomain::Pneumatic) => workspace == Workspace::Pneumatic,
+            Some(PortDomain::Fluid) => true,
+            _ => workspace == Workspace::Hydraulic,
         }
     }
 
@@ -254,6 +414,13 @@ impl ComponentKind {
             K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
             K::Tee => Family::Fittings,
             K::PressureGauge | K::FlowMeter => Family::Measurement,
+            K::AirSource => Family::Sources,
+            K::AirServiceUnit => Family::Conditioning,
+            K::PneuValve32 | K::PneuValve52 => Family::Distribution,
+            K::PneuFlowRestrictor => Family::Flow,
+            K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => Family::Actuators,
+            K::ShuttleValve | K::TwoPressureValve => Family::Logic,
+            K::Silencer => Family::Conditioning,
         }
     }
 
@@ -262,7 +429,8 @@ impl ComponentKind {
         match self {
             K::ElectricMotor | K::ThermalEngine => MOTOR_PORTS,
             K::FixedPump => PUMP_PORTS,
-            K::Tank | K::Accumulator | K::PressureGauge => ONE_PORT,
+            K::Tank | K::Accumulator => ONE_PORT,
+            K::PressureGauge => GAUGE_PORTS,
             K::DoubleActingCylinder => CYLINDER_PORTS,
             K::SingleActingCylinder => SINGLE_ACTING_PORTS,
             K::DoubleRodCylinder => DOUBLE_ROD_PORTS,
@@ -278,9 +446,17 @@ impl ComponentKind {
             | K::Throttle
             | K::FlowRestrictor
             | K::FlowRegulator
-            | K::Filter
-            | K::FlowMeter => INLINE_PORTS,
+            | K::Filter => INLINE_PORTS,
+            K::FlowMeter => FLOW_METER_PORTS,
             K::Tee => TEE_PORTS,
+            K::AirSource => AIR_SOURCE_PORTS,
+            K::Silencer => AIR_ONE_PORT,
+            K::AirServiceUnit | K::PneuFlowRestrictor => AIR_INLINE_PORTS,
+            K::PneuValve32 => PNEU_VALVE32_PORTS,
+            K::PneuValve52 => PNEU_VALVE52_PORTS,
+            K::PneuDoubleActingCylinder => PNEU_CYLINDER_PORTS,
+            K::PneuSingleActingCylinder => PNEU_SINGLE_ACTING_PORTS,
+            K::ShuttleValve | K::TwoPressureValve => LOGIC_PORTS,
         }
     }
 
@@ -381,6 +557,35 @@ impl ComponentKind {
             K::Tee => Params::Tee,
             K::PressureGauge => Params::PressureGauge,
             K::FlowMeter => Params::FlowMeter,
+            K::AirSource => Params::AirSource { pressure_bar: 7.0 },
+            K::AirServiceUnit => Params::AirServiceUnit { set_pressure_bar: 6.0 },
+            K::PneuValve32 => Params::PneuValve32 {
+                normally_open: false,
+                actuated: false,
+                controls: ControlPreset::PushButtonSpring.controls(false),
+            },
+            K::PneuValve52 => Params::PneuValve52 {
+                actuated: false,
+                controls: ControlPreset::PushButtonSpring.controls(false),
+            },
+            K::PneuFlowRestrictor => Params::PneuFlowRestrictor { section_mm2: 1.0 },
+            K::PneuSingleActingCylinder => Params::PneuSingleActingCylinder {
+                piston_diameter_mm: 20.0,
+                rod_diameter_mm: 8.0,
+                stroke_mm: 50.0,
+                spring_force_n: 20.0,
+                load_mass_kg: 0.0,
+            },
+            K::PneuDoubleActingCylinder => Params::PneuDoubleActingCylinder {
+                piston_diameter_mm: 32.0,
+                rod_diameter_mm: 12.0,
+                stroke_mm: 100.0,
+                load_mass_kg: 0.0,
+                cushioned: false,
+            },
+            K::ShuttleValve => Params::ShuttleValve,
+            K::TwoPressureValve => Params::TwoPressureValve,
+            K::Silencer => Params::Silencer,
         }
     }
 }
@@ -541,14 +746,39 @@ pub enum ControlPreset {
     /// Un bouton-poussoir de chaque côté, sans ressort : une impulsion fait
     /// basculer le tiroir, qui garde sa position (mémoire).
     Bistable,
+    /// Pneumatique : pilotage à gauche, rappel par ressort (monostable).
+    PilotSpring,
+    /// Pneumatique : un pilotage de chaque côté, sans ressort (mémoire).
+    DoublePilot,
 }
 
 impl ControlPreset {
-    pub const ALL: [ControlPreset; 3] = [
+    pub const ALL: [ControlPreset; 5] = [
         ControlPreset::Levers,
         ControlPreset::PushButtonSpring,
         ControlPreset::Bistable,
+        ControlPreset::PilotSpring,
+        ControlPreset::DoublePilot,
     ];
+
+    /// Commandes types proposées pour un distributeur de cette nature.
+    pub fn for_kind(kind: ComponentKind) -> &'static [ControlPreset] {
+        if kind.in_workspace(Workspace::Pneumatic) {
+            &[
+                ControlPreset::PushButtonSpring,
+                ControlPreset::Levers,
+                ControlPreset::Bistable,
+                ControlPreset::PilotSpring,
+                ControlPreset::DoublePilot,
+            ]
+        } else {
+            &[
+                ControlPreset::Levers,
+                ControlPreset::PushButtonSpring,
+                ControlPreset::Bistable,
+            ]
+        }
+    }
 
     pub fn label(self, three_position: bool) -> &'static str {
         match (self, three_position) {
@@ -556,6 +786,8 @@ impl ControlPreset {
             (ControlPreset::PushButtonSpring, false) => "bouton-poussoir, rappel par ressort",
             (ControlPreset::PushButtonSpring, true) => "boutons-poussoirs, centrage par ressorts",
             (ControlPreset::Bistable, _) => "bistable : deux boutons-poussoirs",
+            (ControlPreset::PilotSpring, _) => "pilotage pneumatique, rappel par ressort",
+            (ControlPreset::DoublePilot, _) => "bistable : double pilotage pneumatique",
         }
     }
 
@@ -577,6 +809,14 @@ impl ControlPreset {
             (ControlPreset::Bistable, _) => Controls {
                 left: side(Command::PushButton, false),
                 right: side(Command::PushButton, false),
+            },
+            (ControlPreset::PilotSpring, _) => Controls {
+                left: side(Command::Pilot, false),
+                right: side(Command::None, true),
+            },
+            (ControlPreset::DoublePilot, _) => Controls {
+                left: side(Command::Pilot, false),
+                right: side(Command::Pilot, false),
             },
         }
     }
@@ -704,6 +944,53 @@ pub enum Params {
     PressureGauge,
     /// Débitmètre en ligne : affiche le débit qui le traverse (entrée → sortie).
     FlowMeter,
+    /// Réseau d'air comprimé : pression relative maintenue à la sortie.
+    AirSource {
+        pressure_bar: f64,
+    },
+    /// Filtre, régulateur de pression à décharge et lubrificateur.
+    AirServiceUnit {
+        set_pressure_bar: f64,
+    },
+    #[serde(rename = "pneu_valve32")]
+    PneuValve32 {
+        #[serde(default)]
+        normally_open: bool,
+        /// Vrai : case de gauche (actionnée) ; faux : case de droite (repos).
+        actuated: bool,
+        controls: Controls,
+    },
+    #[serde(rename = "pneu_valve52")]
+    PneuValve52 {
+        actuated: bool,
+        controls: Controls,
+    },
+    /// Étranglement réglable, clapet libre de la sortie vers l'entrée.
+    PneuFlowRestrictor {
+        section_mm2: f64,
+    },
+    PneuSingleActingCylinder {
+        piston_diameter_mm: f64,
+        rod_diameter_mm: f64,
+        stroke_mm: f64,
+        /// Effort du ressort de rappel, tige rentrée.
+        spring_force_n: f64,
+        load_mass_kg: f64,
+    },
+    PneuDoubleActingCylinder {
+        piston_diameter_mm: f64,
+        rod_diameter_mm: f64,
+        stroke_mm: f64,
+        load_mass_kg: f64,
+        /// Amortisseurs de fin de course.
+        #[serde(default)]
+        cushioned: bool,
+    },
+    /// Cellule OU : la sortie prend la plus forte des deux pressions d'entrée.
+    ShuttleValve,
+    /// Cellule ET : la sortie prend la plus faible des deux pressions d'entrée.
+    TwoPressureValve,
+    Silencer,
 }
 
 /// Paramètre numérique modifiable, pour le panneau de propriétés.
@@ -754,7 +1041,38 @@ impl Params {
             Params::Tee => K::Tee,
             Params::PressureGauge => K::PressureGauge,
             Params::FlowMeter => K::FlowMeter,
+            Params::AirSource { .. } => K::AirSource,
+            Params::AirServiceUnit { .. } => K::AirServiceUnit,
+            Params::PneuValve32 { .. } => K::PneuValve32,
+            Params::PneuValve52 { .. } => K::PneuValve52,
+            Params::PneuFlowRestrictor { .. } => K::PneuFlowRestrictor,
+            Params::PneuSingleActingCylinder { .. } => K::PneuSingleActingCylinder,
+            Params::PneuDoubleActingCylinder { .. } => K::PneuDoubleActingCylinder,
+            Params::ShuttleValve => K::ShuttleValve,
+            Params::TwoPressureValve => K::TwoPressureValve,
+            Params::Silencer => K::Silencer,
         }
+    }
+
+    /// Orifice présent sur le symbole : les pilotages d'un distributeur
+    /// pneumatique n'existent que si la commande de leur côté est un
+    /// pilotage pneumatique.
+    pub fn has_port(&self, id: &str) -> bool {
+        let pilot = |side: &Side| side.command == Command::Pilot;
+        match (self, id) {
+            (Params::PneuValve32 { controls, .. }, "12") | (Params::PneuValve52 { controls, .. }, "14") => {
+                pilot(&controls.left)
+            }
+            (Params::PneuValve32 { controls, .. }, "10") | (Params::PneuValve52 { controls, .. }, "12") => {
+                pilot(&controls.right)
+            }
+            _ => self.kind().port(id).is_some(),
+        }
+    }
+
+    /// Orifices présents sur le symbole (voir [`Params::has_port`]).
+    pub fn ports(&self) -> impl Iterator<Item = &'static PortSpec> + '_ {
+        self.kind().ports().iter().filter(|p| self.has_port(p.id))
     }
 
     /// Paramètres numériques, dans les unités de l'atelier, avec leurs bornes.
@@ -805,6 +1123,38 @@ impl Params {
             Params::FlowRegulator { section_mm2 } => {
                 vec![field("Section de réglage", "mm²", section_mm2, 0.01, 100.0)]
             }
+            Params::AirSource { pressure_bar } => vec![field("Pression du réseau", "bar", pressure_bar, 0.5, 12.0)],
+            Params::AirServiceUnit { set_pressure_bar } => {
+                vec![field("Pression réglée", "bar", set_pressure_bar, 0.5, 10.0)]
+            }
+            Params::PneuFlowRestrictor { section_mm2 } => {
+                vec![field("Section d'étranglement", "mm²", section_mm2, 0.01, 20.0)]
+            }
+            Params::PneuSingleActingCylinder {
+                piston_diameter_mm,
+                rod_diameter_mm,
+                stroke_mm,
+                spring_force_n,
+                load_mass_kg,
+            } => vec![
+                field("Diamètre du piston", "mm", piston_diameter_mm, 6.0, 320.0),
+                field("Diamètre de la tige", "mm", rod_diameter_mm, 3.0, 100.0),
+                field("Course", "mm", stroke_mm, 5.0, 2000.0),
+                field("Effort du ressort", "N", spring_force_n, 0.0, 5_000.0),
+                field("Masse en bout de tige", "kg", load_mass_kg, 0.0, 1_000.0),
+            ],
+            Params::PneuDoubleActingCylinder {
+                piston_diameter_mm,
+                rod_diameter_mm,
+                stroke_mm,
+                load_mass_kg,
+                ..
+            } => vec![
+                field("Diamètre du piston", "mm", piston_diameter_mm, 6.0, 320.0),
+                field("Diamètre de la tige", "mm", rod_diameter_mm, 3.0, 100.0),
+                field("Course", "mm", stroke_mm, 5.0, 2000.0),
+                field("Masse en bout de tige", "kg", load_mass_kg, 0.0, 1_000.0),
+            ],
             Params::SingleActingCylinder {
                 piston_diameter_mm,
                 rod_diameter_mm,
@@ -870,7 +1220,12 @@ impl Params {
             | Params::Valve22 { .. }
             | Params::Valve32 { .. }
             | Params::Valve42 { .. }
-            | Params::Valve43 { .. } => Vec::new(),
+            | Params::Valve43 { .. }
+            | Params::PneuValve32 { .. }
+            | Params::PneuValve52 { .. }
+            | Params::ShuttleValve
+            | Params::TwoPressureValve
+            | Params::Silencer => Vec::new(),
         }
     }
 
@@ -880,7 +1235,9 @@ impl Params {
             Params::Valve22 { controls, .. }
             | Params::Valve32 { controls, .. }
             | Params::Valve42 { controls, .. }
-            | Params::Valve43 { controls, .. } => Some(controls),
+            | Params::Valve43 { controls, .. }
+            | Params::PneuValve32 { controls, .. }
+            | Params::PneuValve52 { controls, .. } => Some(controls),
             _ => None,
         }
     }
@@ -890,7 +1247,9 @@ impl Params {
             Params::Valve22 { controls, .. }
             | Params::Valve32 { controls, .. }
             | Params::Valve42 { controls, .. }
-            | Params::Valve43 { controls, .. } => Some(controls),
+            | Params::Valve43 { controls, .. }
+            | Params::PneuValve32 { controls, .. }
+            | Params::PneuValve52 { controls, .. } => Some(controls),
             _ => None,
         }
     }
@@ -899,7 +1258,11 @@ impl Params {
     pub fn cell_count(&self) -> Option<usize> {
         match self {
             Params::Valve43 { .. } => Some(3),
-            Params::Valve22 { .. } | Params::Valve32 { .. } | Params::Valve42 { .. } => Some(2),
+            Params::Valve22 { .. }
+            | Params::Valve32 { .. }
+            | Params::Valve42 { .. }
+            | Params::PneuValve32 { .. }
+            | Params::PneuValve52 { .. } => Some(2),
             _ => None,
         }
     }
@@ -938,16 +1301,21 @@ impl Params {
     pub fn control_preset(&self) -> Option<ControlPreset> {
         let three = self.cell_count()? == 3;
         let c = *self.controls()?;
-        ControlPreset::ALL.into_iter().find(|p| p.controls(three) == c)
+        ControlPreset::for_kind(self.kind())
+            .iter()
+            .copied()
+            .find(|p| p.controls(three) == c)
     }
 
     /// Case active d'un distributeur (0 = la plus à gauche).
     pub fn active_cell(&self) -> Option<usize> {
         match self {
             Params::Valve43 { position, .. } => ValvePosition::ALL.iter().position(|p| p == position),
-            Params::Valve22 { actuated, .. } | Params::Valve32 { actuated, .. } | Params::Valve42 { actuated, .. } => {
-                Some(if *actuated { 0 } else { 1 })
-            }
+            Params::Valve22 { actuated, .. }
+            | Params::Valve32 { actuated, .. }
+            | Params::Valve42 { actuated, .. }
+            | Params::PneuValve32 { actuated, .. }
+            | Params::PneuValve52 { actuated, .. } => Some(if *actuated { 0 } else { 1 }),
             _ => None,
         }
     }
@@ -961,7 +1329,11 @@ impl Params {
                     *position = *p;
                 }
             }
-            Params::Valve22 { actuated, .. } | Params::Valve32 { actuated, .. } | Params::Valve42 { actuated, .. }
+            Params::Valve22 { actuated, .. }
+            | Params::Valve32 { actuated, .. }
+            | Params::Valve42 { actuated, .. }
+            | Params::PneuValve32 { actuated, .. }
+            | Params::PneuValve52 { actuated, .. }
                 if cell < 2 =>
             {
                 *actuated = cell == 0
@@ -1010,6 +1382,34 @@ mod tests {
         assert_eq!(p.rest_cell(), Some(1));
         assert!(!p.is_momentary(0));
         assert_eq!(p.control_preset(), None);
+    }
+
+    #[test]
+    fn domains_join_like_the_pipes() {
+        use PortDomain as D;
+        assert!(D::Hydraulic.joins(D::Fluid) && D::Fluid.joins(D::Pneumatic));
+        assert!(!D::Hydraulic.joins(D::Pneumatic));
+        assert!(!D::Mechanical.joins(D::Fluid) && D::Mechanical.joins(D::Mechanical));
+        assert!(ComponentKind::Tee.in_workspace(Workspace::Pneumatic));
+        assert!(ComponentKind::Tee.in_workspace(Workspace::Hydraulic));
+        assert!(!ComponentKind::PneuValve52.in_workspace(Workspace::Hydraulic));
+        assert!(!ComponentKind::FixedPump.in_workspace(Workspace::Pneumatic));
+    }
+
+    #[test]
+    fn pilot_ports_follow_the_commands() {
+        let mut v = ComponentKind::PneuValve52.default_params();
+        assert!(!v.has_port("14") && !v.has_port("12") && v.has_port("5"));
+        *v.controls_mut().unwrap() = ControlPreset::DoublePilot.controls(false);
+        assert!(v.has_port("14") && v.has_port("12"));
+        assert_eq!(v.control_preset(), Some(ControlPreset::DoublePilot));
+        assert_eq!(v.ports().count(), 7);
+        let mut v = ComponentKind::PneuValve32.default_params();
+        *v.controls_mut().unwrap() = ControlPreset::PilotSpring.controls(false);
+        assert!(v.has_port("12") && !v.has_port("10"));
+        assert_eq!(v.rest_cell(), Some(1));
+        // Les commandes pneumatiques ne sont pas proposées en hydraulique.
+        assert!(!ControlPreset::for_kind(ComponentKind::Valve43).contains(&ControlPreset::PilotSpring));
     }
 
     #[test]

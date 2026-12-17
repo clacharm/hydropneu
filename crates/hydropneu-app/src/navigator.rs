@@ -37,9 +37,15 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
     CollapsingHeader::new("⚙  Réglages du document")
         .id_salt("hp_reglages")
         .default_open(true)
-        .show(ui, |ui| {
-            ui.label("Fluide : huile hydraulique HLP 46");
-            ui.label("Unités : bar, L/min, mm");
+        .show(ui, |ui| match doc.circuit.workspace {
+            hydropneu_core::Workspace::Hydraulic => {
+                ui.label("Fluide : huile hydraulique HLP 46");
+                ui.label("Unités : bar, L/min, mm");
+            }
+            hydropneu_core::Workspace::Pneumatic => {
+                ui.label("Fluide : air comprimé (20 °C)");
+                ui.label("Unités : bar relatifs, L/min normaux, mm");
+            }
         });
     CollapsingHeader::new(format!("⊞  Composants ({})", doc.circuit.components.len()))
         .id_salt("hp_composants")
@@ -374,7 +380,7 @@ fn measure_rows(
     if comp.kind() == ComponentKind::Tee {
         return rows;
     }
-    for p in comp.kind().ports() {
+    for p in comp.params.ports() {
         let port = PortRef::new(comp.id, p.id);
         if let Some(bar) = engine.pressure_bar(circuit, &port) {
             rows.push((format!("Pression {}", p.label), format!("{} bar", fr(bar, 2))));
@@ -404,6 +410,7 @@ fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, 
     let momentary: Vec<bool> = (0..3).map(|c| params.is_momentary(c)).collect();
     let three = params.cell_count() == Some(3);
     let preset = params.control_preset();
+    let presets = ControlPreset::for_kind(params.kind());
     match params {
         Params::Valve43 { center, position, .. } => {
             section(ui, pal, "Position (ou clic sur une case du symbole)");
@@ -442,6 +449,28 @@ fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, 
             *moved |= position_radio(ui, actuated, false, "repos (P→B, A→T)", momentary[1]);
             *moved |= position_radio(ui, actuated, true, "actionné (P→A, B→T)", momentary[0]);
         }
+        Params::PneuValve32 {
+            normally_open,
+            actuated,
+            ..
+        } => {
+            let (rest, work) = if *normally_open {
+                ("repos (1→2, 3 obturé)", "actionné (2→3, 1 obturé)")
+            } else {
+                ("repos (2→3, 1 obturé)", "actionné (1→2, 3 obturé)")
+            };
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            *moved |= position_radio(ui, actuated, false, rest, momentary[1]);
+            *moved |= position_radio(ui, actuated, true, work, momentary[0]);
+            section(ui, pal, "Au repos");
+            *edited |= ui.radio_value(normally_open, false, "normalement fermé").changed();
+            *edited |= ui.radio_value(normally_open, true, "normalement ouvert").changed();
+        }
+        Params::PneuValve52 { actuated, .. } => {
+            section(ui, pal, "Position (ou clic sur une case du symbole)");
+            *moved |= position_radio(ui, actuated, false, "repos (1→2, 4→5)", momentary[1]);
+            *moved |= position_radio(ui, actuated, true, "actionné (1→4, 2→3)", momentary[0]);
+        }
         _ => return,
     }
     section(ui, pal, "Commande type");
@@ -450,7 +479,7 @@ fn valve_ui(ui: &mut Ui, pal: &Palette, params: &mut Params, edited: &mut bool, 
         .width(ui.available_width().min(280.0))
         .selected_text(preset.map_or("personnalisée", |p| p.label(three)))
         .show_ui(ui, |ui| {
-            for p in ControlPreset::ALL {
+            for &p in presets {
                 if ui.selectable_label(preset == Some(p), p.label(three)).clicked() {
                     chosen = Some(p);
                 }

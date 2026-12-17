@@ -17,7 +17,7 @@ pub mod units;
 
 pub use catalog::{
     Command, ComponentKind, ControlPreset, Controls, Family, Field, Params, PortDomain, PortSpec, Side, ValveCenter,
-    ValvePosition,
+    ValvePosition, Workspace,
 };
 pub use circuit::{
     Circuit, CircuitError, Component, ComponentId, Connection, CouplingLink, GridPos, Issue, PortRef, Rotation,
