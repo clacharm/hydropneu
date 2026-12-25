@@ -13,14 +13,16 @@ use crate::Action;
 pub enum RibbonTab {
     #[default]
     Schema,
+    Electrical,
     Simulation,
     Measures,
     View,
 }
 
 impl RibbonTab {
-    const ALL: [RibbonTab; 4] = [
+    const ALL: [RibbonTab; 5] = [
         RibbonTab::Schema,
+        RibbonTab::Electrical,
         RibbonTab::Simulation,
         RibbonTab::Measures,
         RibbonTab::View,
@@ -29,6 +31,7 @@ impl RibbonTab {
     fn label(self) -> &'static str {
         match self {
             RibbonTab::Schema => "Schéma",
+            RibbonTab::Electrical => "Électricité",
             RibbonTab::Simulation => "Simulation",
             RibbonTab::Measures => "Mesures",
             RibbonTab::View => "Vue",
@@ -76,6 +79,7 @@ pub fn commands() -> Vec<(String, Action)> {
             ("Zoom avant", Action::ZoomIn),
             ("Zoom arrière", Action::ZoomOut),
             ("Thème clair / sombre", Action::ToggleTheme),
+            ("Replier ou déplier le ruban", Action::ToggleRibbon),
             ("Vérifier le schéma", Action::Check),
             ("Nouveau montage", Action::NewDocument),
             ("Ouvrir un montage (.hpn, .h+p)", Action::Open),
@@ -165,7 +169,17 @@ fn group_with_menu(
             ui.spacing_mut().item_spacing.x = 2.0;
             add(ui);
         });
-        let w = row.response.rect.width();
+        // Au moins la largeur du libellé : un groupe sans bouton l'écrirait une
+        // lettre par ligne, et étirerait tout le ruban.
+        let text = if menu.is_some() {
+            format!("{label} ⏷")
+        } else {
+            label.to_owned()
+        };
+        let text = ui
+            .painter()
+            .layout_no_wrap(text, FontId::proportional(12.5), pal.text_dim);
+        let w = row.response.rect.width().max(text.size().x + 12.0);
         ui.allocate_ui_with_layout(vec2(w, 18.0), Layout::top_down(Align::Center), |ui| match menu {
             Some(menu) => {
                 let text = RichText::new(format!("{label} ⏷")).size(12.5).color(pal.text_dim);
@@ -228,9 +242,13 @@ fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind) -> egui:
     resp
 }
 
-fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, action: &mut Option<Action>) {
+/// Familles de composants, puis « Disposer ». Les composants électriques ont
+/// leur onglet (`electrical`), avec un bouton chacun.
+fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool, action: &mut Option<Action>) {
     let SchemaState { workspace, selection } = schema;
-    for family in Family::ALL {
+    let shown = |k: ComponentKind| electrical || IN_RIBBON.contains(&k);
+    let families = Family::ALL.into_iter();
+    for family in families.filter(|f| (*f == Family::Electrical) == electrical) {
         let kinds: Vec<ComponentKind> = ComponentKind::ALL
             .into_iter()
             // Le raccord en T se pose en piquant une conduite.
@@ -241,7 +259,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, action: &mut Opti
         }
         let mut chosen = None;
         let buttons = |ui: &mut Ui| {
-            for kind in kinds.iter().filter(|k| IN_RIBBON.contains(k)) {
+            for kind in kinds.iter().filter(|k| shown(**k)) {
                 let p = *pal;
                 let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
                     paint_symbol_icon(painter, rect, *kind, &p);
@@ -251,7 +269,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, action: &mut Opti
                 }
             }
         };
-        let menu = kinds.iter().any(|k| !IN_RIBBON.contains(k)).then_some(|ui: &mut Ui| {
+        let menu = kinds.iter().any(|k| !shown(*k)).then_some(|ui: &mut Ui| {
             for kind in &kinds {
                 if component_menu_item(ui, pal, *kind).clicked() {
                     chosen = Some(*kind);
@@ -441,11 +459,36 @@ fn view_tab(ui: &mut Ui, pal: &Palette, action: &mut Option<Action>) {
     });
 }
 
-/// Carte du ruban : onglets et recherche, puis groupes de l'onglet actif.
+/// Flèche au bout des onglets : replie ou déplie le ruban.
+fn fold_button(ui: &mut Ui, pal: &Palette, open: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(rect, egui::CornerRadius::same(6), pal.hover);
+        }
+        let dy = if open { 3.0 } else { -3.0 };
+        let c = rect.center();
+        let line = vec![c + vec2(-6.0, dy), c + vec2(0.0, -dy), c + vec2(6.0, dy)];
+        p.line(line, Stroke::new(2.0_f32, pal.text));
+    }
+    let tip = if open {
+        "Replier le ruban : plus de place pour le schéma"
+    } else {
+        "Déplier le ruban"
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    resp.on_hover_text(tip)
+}
+
+/// Carte du ruban : onglets et recherche, puis groupes de l'onglet actif si
+/// le ruban est déplié (`open`). Cliquer un onglet le déplie.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     pal: &Palette,
     tab: &mut RibbonTab,
+    open: &mut bool,
     query: &mut String,
     schema: SchemaState,
     sim: Status,
@@ -460,9 +503,13 @@ pub fn show(
                 for t in RibbonTab::ALL {
                     if ribbon_tab(ui, pal, t.label(), *tab == t).clicked() {
                         *tab = t;
+                        *open = true;
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if fold_button(ui, pal, *open).clicked() {
+                        *open = !*open;
+                    }
                     let edit = egui::TextEdit::singleline(query)
                         .hint_text("🔍  Rechercher des commandes")
                         .desired_width(260.0)
@@ -499,6 +546,9 @@ pub fn show(
                     }
                 });
             });
+            if !*open {
+                return;
+            }
             ui.add_space(6.0);
             // Fenêtre étroite (ou panneau d'ELEXIA) : les groupes défilent.
             egui::ScrollArea::horizontal()
@@ -508,7 +558,8 @@ pub fn show(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         match tab {
-                            RibbonTab::Schema => schema_tab(ui, pal, schema, &mut action),
+                            RibbonTab::Schema => schema_tab(ui, pal, schema, false, &mut action),
+                            RibbonTab::Electrical => schema_tab(ui, pal, schema, true, &mut action),
                             RibbonTab::Simulation => simulation_tab(ui, pal, sim, &mut action),
                             RibbonTab::Measures => measures_tab(ui, pal, measures, &mut action),
                             RibbonTab::View => view_tab(ui, pal, &mut action),

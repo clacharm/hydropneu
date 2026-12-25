@@ -78,7 +78,7 @@ calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
 
 ### Commande électrique
 
-Le groupe **Électricité** du ruban (dans les deux espaces de travail) pose
+L'onglet **Électricité** du ruban (dans les deux espaces de travail) pose
 une alimentation 24 V, des boutons-poussoirs et interrupteurs (contact à
 fermeture NO ou à ouverture NF), des relais (bobine K, et contacts qui
 désignent leur bobine), des fins de course électriques (actionnés par la
