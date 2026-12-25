@@ -529,9 +529,10 @@ fn paint_instrument_values(
         };
         // À droite du symbole, sous le repère (écrit en haut à droite).
         let r = shown_bounds(doc, c, tf);
-        // Moteur : dessous, vers la gauche, pour ne pas couvrir sa pompe.
+        // Moteur : au-dessus, vers la gauche, pour ne pas couvrir sa pompe
+        // ni passer sous la légende.
         let (at, align) = if c.kind() == ComponentKind::ElectricMotor {
-            (r.right_bottom() + vec2(0.0, 6.0), Align2::RIGHT_TOP)
+            (r.right_top() - vec2(0.0, 6.0), Align2::RIGHT_BOTTOM)
         } else {
             (r.right_bottom() + vec2(6.0, 0.0), Align2::LEFT_BOTTOM)
         };
