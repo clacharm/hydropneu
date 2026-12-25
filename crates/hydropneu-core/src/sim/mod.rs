@@ -141,6 +141,9 @@ pub struct Simulation {
     /// Nœud de chaque orifice hydraulique.
     port_node: HashMap<(ComponentId, &'static str), usize>,
     elements: Vec<Element>,
+    /// Moteurs électriques et thermiques : vitesse (tr/min). Ils ne sont pas
+    /// mis en équation.
+    motors: HashMap<ComponentId, f64>,
     /// Accumulateurs : (nœud, volume m³, gonflage Pa).
     accumulators: Vec<(usize, f64, f64)>,
     /// Inconnues : pressions des nœuds libres, puis états mécaniques.
@@ -509,6 +512,7 @@ impl Simulation {
             var,
             port_node,
             elements,
+            motors: HashMap::new(),
             accumulators,
             u: vec![0.0; scale.len()],
             scale,
@@ -530,18 +534,19 @@ impl Simulation {
     /// moteurs…) sans toucher à l'état.
     fn refresh(&mut self, circuit: &Circuit) {
         self.laws = Laws::from(&circuit.settings);
+        let motor = |c: &crate::circuit::Component| match c.params {
+            Params::ElectricMotor { rated_speed_rpm, .. } | Params::ThermalEngine { rated_speed_rpm, .. } => {
+                Some((c.id, rated_speed_rpm))
+            }
+            _ => None,
+        };
+        self.motors = circuit.components.iter().filter_map(motor).collect();
         for el in &mut self.elements {
             if let Some(c) = circuit.component(el.id) {
                 el.params = c.params.clone();
             }
-            el.speed =
-                el.driver
-                    .and_then(|m| circuit.component(m))
-                    .map_or(0.0, |m| match m.params {
-                        Params::ElectricMotor { rated_speed_rpm, .. }
-                        | Params::ThermalEngine { rated_speed_rpm, .. } => rpm_to_rad_s(rated_speed_rpm),
-                        _ => 0.0,
-                    });
+            let rpm = el.driver.and_then(|m| self.motors.get(&m));
+            el.speed = rpm.map_or(0.0, |n| rpm_to_rad_s(*n));
         }
     }
 
@@ -1336,13 +1341,13 @@ impl Simulation {
     /// hydraulique (calculée), pompe (celle du moteur qui l'entraîne), moteur
     /// électrique ou thermique (vitesse nominale).
     pub fn shaft_speed_rpm(&self, id: ComponentId) -> Option<f64> {
+        if let Some(rpm) = self.motors.get(&id) {
+            return Some(*rpm);
+        }
         let el = self.elements.iter().find(|e| e.id == id)?;
         match el.params {
             Params::HydraulicMotor { .. } => self.motor_speed_rpm(id),
             Params::FixedPump { .. } | Params::VariablePump { .. } => Some(el.speed * 60.0 / TAU),
-            Params::ElectricMotor { rated_speed_rpm, .. } | Params::ThermalEngine { rated_speed_rpm, .. } => {
-                Some(rated_speed_rpm)
-            }
             _ => None,
         }
     }
@@ -1354,6 +1359,48 @@ impl Simulation {
         let p = self.pressure_bar(circuit, &port)?;
         let q = self.flow_lpm(circuit, &port)?;
         Some(p * 1.0e5 * q / 60_000.0)
+    }
+
+    /// Puissance prise sur l'arbre d'une pompe (W) : puissance hydraulique
+    /// fournie, divisée par les rendements volumétrique et mécanique. Pour un
+    /// moteur électrique ou thermique : somme des pompes qu'il entraîne.
+    pub fn shaft_power_w(&self, circuit: &Circuit, id: ComponentId) -> Option<f64> {
+        if self.motors.contains_key(&id) {
+            let pumps = self.elements.iter().filter(|e| e.driver == Some(id));
+            return Some(pumps.filter_map(|e| self.shaft_power_w(circuit, e.id)).sum());
+        }
+        let el = self.elements.iter().find(|e| e.id == id)?;
+        match el.params {
+            Params::FixedPump {
+                volumetric_efficiency_pct: hv,
+                mechanical_efficiency_pct: hm,
+                ..
+            }
+            | Params::VariablePump {
+                volumetric_efficiency_pct: hv,
+                mechanical_efficiency_pct: hm,
+                ..
+            } => {
+                let bar = |port| self.pressure_bar(circuit, &PortRef::new(id, port));
+                let rise = bar("out")? - bar("in").unwrap_or(0.0);
+                let q = self.flow_lpm(circuit, &PortRef::new(id, "out"))?.abs();
+                let hydraulic = crate::calc::hydraulic_power_w(rise.max(0.0), q);
+                Some(crate::calc::absorbed_power(
+                    crate::calc::absorbed_power(hydraulic, hv),
+                    hm,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Puissance électrique absorbée par un moteur électrique (W).
+    pub fn electrical_power_w(&self, circuit: &Circuit, id: ComponentId) -> Option<f64> {
+        let Params::ElectricMotor { efficiency_pct, .. } = circuit.component(id)?.params else {
+            return None;
+        };
+        let shaft = self.shaft_power_w(circuit, id)?;
+        Some(crate::calc::absorbed_power(shaft, efficiency_pct))
     }
 
     /// Pression la plus haute du circuit (bar).

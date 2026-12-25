@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{ComponentKind, Params, PortDomain};
+use crate::catalog::{ComponentKind, Params, PortDomain, Workspace};
 
 /// Identifiant d'un composant, stable dans un circuit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -251,6 +251,37 @@ impl Circuit {
         Some(if a == PortDomain::Fluid { b } else { a })
     }
 
+    /// Domaine d'une liaison, suivi de proche en proche à travers les
+    /// raccords et appareils « tout fluide ». Sans rien qui le fixe : l'air en
+    /// espace pneumatique, l'huile sinon.
+    pub fn line_domain(&self, conn: &Connection) -> PortDomain {
+        // Un pressostat a aussi des bornes électriques : on ne suit que le
+        // fluide.
+        if let Some(d) = self.pipe_domain(conn).filter(|d| *d != PortDomain::Fluid) {
+            return d;
+        }
+        let mut todo = vec![conn];
+        let mut seen: Vec<ComponentId> = Vec::new();
+        while let Some(c) = todo.pop() {
+            match self.pipe_domain(c) {
+                Some(d @ (PortDomain::Hydraulic | PortDomain::Pneumatic)) => return d,
+                Some(PortDomain::Fluid) => {}
+                _ => continue,
+            }
+            for id in [c.a.component, c.b.component] {
+                if !seen.contains(&id) {
+                    seen.push(id);
+                    let touches = |k: &&Connection| k.a.component == id || k.b.component == id;
+                    todo.extend(self.connections.iter().filter(touches));
+                }
+            }
+        }
+        match self.workspace {
+            Workspace::Pneumatic => PortDomain::Pneumatic,
+            Workspace::Hydraulic => PortDomain::Hydraulic,
+        }
+    }
+
     pub fn is_connected(&self, r: &PortRef) -> bool {
         self.connections.iter().any(|c| &c.a == r || &c.b == r)
     }
@@ -461,6 +492,22 @@ impl Circuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La prise d'un pressostat piquée sur un T porte de l'huile, ses fils
+    /// de l'électricité.
+    #[test]
+    fn a_pressure_switch_taps_oil() {
+        let c = crate::examples::electrohydraulique1();
+        let switch = c.components.iter().find(|x| x.kind() == ComponentKind::PressureSwitch);
+        let id = switch.unwrap().id;
+        let mine = c
+            .connections
+            .iter()
+            .filter(|k| k.a.component == id || k.b.component == id);
+        let domains: Vec<PortDomain> = mine.map(|k| c.line_domain(k)).collect();
+        assert_eq!(domains.iter().filter(|d| **d == PortDomain::Hydraulic).count(), 1);
+        assert_eq!(domains.iter().filter(|d| **d == PortDomain::Electrical).count(), 2);
+    }
 
     fn pump_and_motor() -> (Circuit, ComponentId, ComponentId) {
         let mut c = Circuit::new("essai");

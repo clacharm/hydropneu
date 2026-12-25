@@ -40,8 +40,12 @@ pub struct Palette {
     pub field: Color32,
     /// Trait des symboles.
     pub ink: Color32,
-    /// Conduites au repos.
+    /// Fil hors tension pendant la simulation.
     pub pipe: Color32,
+    /// Liaisons à l'arrêt : huile, air, électricité.
+    pub oil: Color32,
+    pub air: Color32,
+    pub wire: Color32,
     /// Liaisons mécaniques (arbres).
     pub shaft: Color32,
     pub error: Color32,
@@ -72,6 +76,9 @@ impl Palette {
             field: hex(0x1c1e21),
             ink: hex(0xe0e2e5),
             pipe: hex(0xa0a6b0),
+            oil: hex(0xe0876a),
+            air: hex(0x5cc8b8),
+            wire: hex(0xb79ae6),
             shaft: hex(0xdbb879),
             error: hex(0xed7777),
             ok: hex(0x83c69b),
@@ -97,6 +104,9 @@ impl Palette {
             field: hex(0xffffff),
             ink: hex(0x1d2025),
             pipe: hex(0x4a5260),
+            oil: hex(0xa8452f),
+            air: hex(0x0f7f76),
+            wire: hex(0x7a4fc0),
             shaft: hex(0xa8741a),
             error: hex(0xc0392b),
             ok: hex(0x2e8b57),

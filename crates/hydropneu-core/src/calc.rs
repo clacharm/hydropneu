@@ -61,6 +61,12 @@ pub fn hydraulic_power_w(pressure_bar: f64, flow_lpm: f64) -> f64 {
     pressure_bar * 1.0e5 * flow_lpm / 60_000.0
 }
 
+/// Puissance absorbée pour fournir `useful`, avec un rendement en % (même
+/// unité que `useful`).
+pub fn absorbed_power(useful: f64, efficiency_pct: f64) -> f64 {
+    useful * 100.0 / efficiency_pct.max(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     //! Valeurs du TP1, montage 1 (docs/CADRAGE.md §1).

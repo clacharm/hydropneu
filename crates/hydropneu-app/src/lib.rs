@@ -39,6 +39,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ToggleTheme,
+    /// Replier le ruban (onglets seuls) ou le déplier.
+    ToggleRibbon,
     Check,
     NewDocument,
     OpenExample(examples::Example),
@@ -80,6 +82,7 @@ pub struct HydroPneuApp {
     theme: ThemeKind,
     applied_theme: Option<ThemeKind>,
     tab: RibbonTab,
+    ribbon_open: bool,
     query: String,
     status: String,
     untitled: u32,
@@ -116,6 +119,7 @@ impl HydroPneuApp {
             theme: ThemeKind::Dark,
             applied_theme: None,
             tab: RibbonTab::Schema,
+            ribbon_open: true,
             query: String::new(),
             status: "Montage 1 ouvert : cliquer une case du distributeur pour le manœuvrer.".to_owned(),
             untitled: 0,
@@ -194,7 +198,7 @@ impl HydroPneuApp {
                 ui.horizontal(|ui| {
                     let doc = self.docs.get(self.active);
                     let workspace = doc.map(|d| d.circuit.workspace).unwrap_or_default();
-                    if let Some(a) = workspace_card(ui, &pal, workspace) {
+                    if let Some(a) = workspace_card(ui, &pal, workspace, self.ribbon_open) {
                         actions.push(a);
                     }
                     let selection = doc.is_some_and(|d| d.selection.is_some() || d.pipe.is_some());
@@ -208,6 +212,7 @@ impl HydroPneuApp {
                         ui,
                         &pal,
                         &mut self.tab,
+                        &mut self.ribbon_open,
                         &mut self.query,
                         ribbon::SchemaState { workspace, selection },
                         sim,
@@ -682,6 +687,10 @@ impl HydroPneuApp {
                 self.theme = self.theme.toggled();
                 return;
             }
+            Action::ToggleRibbon => {
+                self.ribbon_open = !self.ribbon_open;
+                return;
+            }
             Action::SetWorkspace(w) => {
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     doc.circuit.workspace = w;
@@ -829,6 +838,7 @@ impl HydroPneuApp {
                 Err(e) => self.status = e.to_string(),
             },
             Action::ToggleTheme
+            | Action::ToggleRibbon
             | Action::NewDocument
             | Action::OpenExample(_)
             | Action::Open
@@ -996,8 +1006,31 @@ impl HydroPneuApp {
 
 /// Carte « espace de travail » à gauche du ruban, comme « Conception » dans
 /// SolidCraft : elle choisit le catalogue du ruban pour le montage actif.
-fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace) -> Option<Action> {
+fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) -> Option<Action> {
     let mut action = None;
+    let mut choices = |ui: &mut Ui| {
+        for w in Workspace::ALL {
+            if ui.selectable_label(w == current, w.label()).clicked() {
+                action = Some(Action::SetWorkspace(w));
+                ui.close();
+            }
+        }
+        ui.add_enabled(false, egui::Button::new("Électro-hydraulique"))
+            .on_disabled_hover_text("Montages mixtes avec ELEN et ENER (docs/CADRAGE.md §3.6)");
+    };
+    if !open {
+        // Ruban replié : le nom seul, sur la ligne des onglets.
+        card(pal).show(ui, |ui| {
+            ui.set_width(120.0);
+            ui.set_height(32.0);
+            ui.centered_and_justified(|ui| {
+                ui.menu_button(RichText::new(format!("{} ⏷", current.label())).strong(), choices)
+                    .response
+                    .on_hover_text("Espace de travail");
+            });
+        });
+        return action;
+    }
     card(pal).show(ui, |ui| {
         ui.set_width(120.0);
         ui.set_height(112.0);
@@ -1011,16 +1044,7 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace) -> Option<Acti
             ui.label(RichText::new(current.label()).strong().size(16.0));
             ui.menu_button(
                 RichText::new("Espace de travail ⏷").size(12.5).color(pal.text_dim),
-                |ui| {
-                    for w in Workspace::ALL {
-                        if ui.selectable_label(w == current, w.label()).clicked() {
-                            action = Some(Action::SetWorkspace(w));
-                            ui.close();
-                        }
-                    }
-                    ui.add_enabled(false, egui::Button::new("Électro-hydraulique"))
-                        .on_disabled_hover_text("Montages mixtes avec ELEN et ENER (docs/CADRAGE.md §3.6)");
-                },
+                &mut choices,
             );
         });
     });
@@ -1732,6 +1756,81 @@ mod tests {
             clip.max.x <= 1440.0 && clip.width() > 40.0,
             "groupe Disposer hors de l'écran : {clip:?}"
         );
+    }
+
+    fn ribbon_height(ctx: &egui::Context) -> f32 {
+        let state = egui::containers::panel::PanelState::load(ctx, "hp_ruban".into());
+        state.expect("ruban dessiné").rect.height()
+    }
+
+    /// Aucun onglet n'étire le ruban, et l'électricité a un bouton par
+    /// composant (le groupe s'écrivait une lettre par ligne).
+    #[test]
+    fn electrical_components_have_their_tab() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        for w in Workspace::ALL {
+            app.run(Action::SetWorkspace(w), &ctx);
+            for tab in [RibbonTab::Schema, RibbonTab::Electrical] {
+                app.tab = tab;
+                let texts = drawn_texts(&mut app, &ctx);
+                assert!(ribbon_height(&ctx) < 185.0, "{tab:?} : {}", ribbon_height(&ctx));
+                let lamp = texts.iter().any(|(t, _)| t == "Voyant");
+                assert_eq!(lamp, tab == RibbonTab::Electrical, "{w:?} {tab:?}");
+            }
+        }
+    }
+
+    /// Replié, le ruban ne garde que ses onglets.
+    #[test]
+    fn ribbon_folds() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        drawn_texts(&mut app, &ctx);
+        let open = ribbon_height(&ctx);
+        app.run(Action::ToggleRibbon, &ctx);
+        let texts = drawn_texts(&mut app, &ctx);
+        assert!(ribbon_height(&ctx) < open - 80.0, "{} / {open}", ribbon_height(&ctx));
+        assert!(texts.iter().any(|(t, _)| t == "Simulation"));
+        assert!(!texts.iter().any(|(t, _)| t == "Pompe"));
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Hydraulique")));
+        app.run(Action::ToggleRibbon, &ctx);
+        assert!(drawn_texts(&mut app, &ctx).iter().any(|(t, _)| t == "Pompe"));
+    }
+
+    /// Images du ruban, pour la relecture (`HYDROPNEU_PLANCHE` : dossier).
+    #[test]
+    #[ignore = "outil manuel"]
+    fn zz_planche_ruban() {
+        let out = std::path::PathBuf::from(std::env::var("HYDROPNEU_PLANCHE").unwrap());
+        let size = vec2(1440.0, 900.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        use examples::Example as E;
+        for (name, tab, open, example, run) in [
+            ("schema", RibbonTab::Schema, true, E::ALL[0], true),
+            ("electricite", RibbonTab::Electrical, true, E::ALL[0], false),
+            ("replie", RibbonTab::Schema, false, *E::ALL.last().unwrap(), false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = HydroPneuApp::new();
+            app.run(Action::OpenExample(example), &ctx);
+            (app.tab, app.ribbon_open) = (tab, open);
+            if run {
+                app.run(Action::SimStart, &ctx);
+                app.tab = tab;
+            }
+            drawn_texts(&mut app, &ctx);
+            for _ in 0..60 {
+                run_frame(&mut app, &ctx);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let shapes = ctx.run(input, |ctx| app.show(ctx)).shapes;
+            let svg = snapshot_svg::render(&shapes, screen, app.palette().app_bar);
+            std::fs::write(out.join(format!("ruban-{name}.svg")), svg).unwrap();
+        }
     }
 
     #[test]

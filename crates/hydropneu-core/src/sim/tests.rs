@@ -310,6 +310,16 @@ fn wattmeter_and_tachometer() {
     );
     assert!(within(sim.shaft_speed_rpm(pump).unwrap(), 1500.0, 0.01));
     assert_eq!(sim.shaft_speed_rpm(tacho), None);
+    // Chaîne de puissance, à la main : 1150 W hydrauliques (100 bar, 6,9 L/min),
+    // / (0,92 · 0,97) = 1289 W sur l'arbre, / 0,877 = 1469 W électriques.
+    let motor = find(&c, K::ElectricMotor);
+    assert_eq!(sim.shaft_speed_rpm(motor), Some(1500.0));
+    let shaft = sim.shaft_power_w(&c, motor).unwrap();
+    assert!(within(shaft, 1289.0, 3.0), "{shaft} W sur l'arbre");
+    assert_eq!(sim.shaft_power_w(&c, pump), Some(shaft));
+    let electrical = sim.electrical_power_w(&c, motor).unwrap();
+    assert!(within(electrical, 1469.0, 3.0), "{electrical} W absorbés");
+    assert_eq!(sim.electrical_power_w(&c, pump), None);
 }
 
 /// Avance pas à pas (1 ms) en recopiant les distributeurs automatiques dans

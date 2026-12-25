@@ -159,6 +159,14 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
         return Vec::new();
     };
     match c.params {
+        Params::ElectricMotor {
+            rated_power_kw,
+            efficiency_pct,
+            ..
+        } => vec![format!(
+            "Puissance électrique absorbée à pleine charge : {} kW",
+            fr(calc::absorbed_power(rated_power_kw, efficiency_pct), 2)
+        )],
         Params::FixedPump {
             displacement_cm3,
             volumetric_efficiency_pct,
