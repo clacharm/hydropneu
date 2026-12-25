@@ -148,6 +148,13 @@ impl Document {
         self.dirty = true;
     }
 
+    /// Retire le dernier point d'annulation si rien n'a changé depuis.
+    pub fn drop_empty_checkpoint(&mut self) {
+        if self.undo.last() == Some(&self.circuit) {
+            self.undo.pop();
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::circuit::ComponentId;
+use crate::load::LoadLaw;
 
 /// Nature d'un composant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +35,7 @@ pub enum ComponentKind {
     DoubleRodCylinder,
     HydraulicMotor,
     RotaryActuator,
+    Load,
     Tank,
     Filter,
     Accumulator,
@@ -296,7 +298,7 @@ const PRESSURE_SWITCH_PORTS: &[PortSpec] = &[
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 56] = [
+    pub const ALL: [ComponentKind; 57] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -321,6 +323,7 @@ impl ComponentKind {
         ComponentKind::DoubleRodCylinder,
         ComponentKind::HydraulicMotor,
         ComponentKind::RotaryActuator,
+        ComponentKind::Load,
         ComponentKind::Tank,
         ComponentKind::Filter,
         ComponentKind::Accumulator,
@@ -388,6 +391,7 @@ impl ComponentKind {
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
             ComponentKind::Tachometer => "Tachymètre",
+            ComponentKind::Load => "Charge au bout de la tige",
             ComponentKind::Wattmeter => "Wattmètre hydraulique",
             ComponentKind::AirSource => "Source d'air comprimé",
             ComponentKind::AirServiceUnit => "Unité de conditionnement (FRL)",
@@ -450,6 +454,7 @@ impl ComponentKind {
             ComponentKind::PressureGauge => "Manomètre",
             ComponentKind::FlowMeter => "Débitmètre",
             ComponentKind::Tachometer => "Tachymètre",
+            ComponentKind::Load => "Charge",
             ComponentKind::Wattmeter => "Wattmètre",
             ComponentKind::AirSource => "Source\nd'air",
             ComponentKind::AirServiceUnit => "FRL",
@@ -508,6 +513,7 @@ impl ComponentKind {
             ComponentKind::PressureGauge => "MA",
             ComponentKind::FlowMeter => "DB",
             ComponentKind::Tachometer => "TA",
+            ComponentKind::Load => "CH",
             ComponentKind::Wattmeter => "W",
             ComponentKind::AirSource => "SA",
             ComponentKind::AirServiceUnit => "FRL",
@@ -539,6 +545,9 @@ impl ComponentKind {
     /// Composant proposé dans le ruban de cet espace de travail (raccord en
     /// T et appareils de mesure : dans les deux).
     pub fn in_workspace(self, workspace: Workspace) -> bool {
+        if self == ComponentKind::Load {
+            return true;
+        }
         match self
             .ports()
             .iter()
@@ -563,7 +572,8 @@ impl ComponentKind {
             | K::DoubleActingCylinder
             | K::DoubleRodCylinder
             | K::HydraulicMotor
-            | K::RotaryActuator => Family::Actuators,
+            | K::RotaryActuator
+            | K::Load => Family::Actuators,
             K::Tank | K::Filter | K::Accumulator => Family::Conditioning,
             K::Tee => Family::Fittings,
             K::PressureGauge | K::FlowMeter | K::Tachometer | K::Wattmeter => Family::Measurement,
@@ -617,6 +627,8 @@ impl ComponentKind {
             K::FlowMeter => FLOW_METER_PORTS,
             // Le tachymètre désigne l'arbre mesuré dans ses propriétés.
             K::Tachometer => &[],
+            // La charge désigne son vérin.
+            K::Load => &[],
             K::Wattmeter => INLINE_PORTS,
             K::Tee => TEE_PORTS,
             K::AirSource => AIR_SOURCE_PORTS,
@@ -759,6 +771,10 @@ impl ComponentKind {
             K::PressureGauge => Params::PressureGauge,
             K::FlowMeter => Params::FlowMeter,
             K::Tachometer => Params::Tachometer { shaft: None },
+            K::Load => Params::Load {
+                cylinder: None,
+                law: LoadLaw::Constant { force_n: 200.0 },
+            },
             K::Wattmeter => Params::Wattmeter,
             K::AirSource => Params::AirSource { pressure_bar: 7.0 },
             K::AirServiceUnit => Params::AirServiceUnit { set_pressure_bar: 6.0 },
@@ -1426,6 +1442,12 @@ pub enum Params {
     },
     /// Voyant lumineux (H).
     Lamp,
+    /// Charge au bout de la tige d'un vérin.
+    Load {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cylinder: Option<ComponentId>,
+        law: LoadLaw,
+    },
 }
 
 /// Paramètre numérique modifiable, pour le panneau de propriétés.
@@ -1482,6 +1504,7 @@ impl Params {
             Params::PressureGauge => K::PressureGauge,
             Params::FlowMeter => K::FlowMeter,
             Params::Tachometer { .. } => K::Tachometer,
+            Params::Load { .. } => K::Load,
             Params::Wattmeter => K::Wattmeter,
             Params::AirSource { .. } => K::AirSource,
             Params::AirServiceUnit { .. } => K::AirServiceUnit,
@@ -1543,6 +1566,18 @@ impl Params {
             | Params::PneuValve52 { controls, .. }
             | Params::PneuValve53 { controls, .. } => auto(&controls.left) || auto(&controls.right),
             _ => false,
+        }
+    }
+
+    /// Masse en bout de tige réglée dans un vérin (kg).
+    pub fn rod_mass_kg(&self) -> f64 {
+        match *self {
+            Params::DoubleActingCylinder { load_mass_kg, .. }
+            | Params::SingleActingCylinder { load_mass_kg, .. }
+            | Params::DoubleRodCylinder { load_mass_kg, .. }
+            | Params::PneuDoubleActingCylinder { load_mass_kg, .. }
+            | Params::PneuSingleActingCylinder { load_mass_kg, .. } => load_mass_kg.max(0.0),
+            _ => 0.0,
         }
     }
 
@@ -1772,6 +1807,28 @@ impl Params {
                 field("Volume", "L", volume_l, 0.1, 100.0),
                 field("Pression de gonflage", "bar", precharge_bar, 1.0, 300.0),
             ],
+            Params::Load { law, .. } => match law {
+                LoadLaw::Mass { mass_kg } => vec![field("Masse", "kg", mass_kg, 0.0, 100_000.0)],
+                LoadLaw::Constant { force_n } => {
+                    vec![field("Effort résistant", "N", force_n, -1.0e6, 1.0e6)]
+                }
+                LoadLaw::Spring {
+                    force_n,
+                    stiffness_n_mm,
+                } => vec![
+                    field("Effort tige rentrée", "N", force_n, 0.0, 1.0e6),
+                    field("Raideur", "N/mm", stiffness_n_mm, 0.0, 10_000.0),
+                ],
+                LoadLaw::Stop {
+                    position_mm,
+                    stiffness_n_mm,
+                } => vec![
+                    field("Contact à", "mm", position_mm, 0.0, 3000.0),
+                    field("Raideur de la pièce", "N/mm", stiffness_n_mm, 1.0, 100_000.0),
+                ],
+                // Tableau de points, dans le panneau de propriétés.
+                LoadLaw::Curve { .. } => Vec::new(),
+            },
             Params::Tank
             | Params::Tee
             | Params::PressureGauge

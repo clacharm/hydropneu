@@ -11,6 +11,7 @@ pub mod calc;
 pub mod catalog;
 pub mod circuit;
 pub mod examples;
+pub mod load;
 pub mod settings;
 pub mod sim;
 pub mod units;
@@ -22,4 +23,5 @@ pub use catalog::{
 pub use circuit::{
     Circuit, CircuitError, Component, ComponentId, Connection, CouplingLink, GridPos, Issue, PortRef, Rotation,
 };
+pub use load::LoadLaw;
 pub use settings::Settings;

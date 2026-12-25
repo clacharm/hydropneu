@@ -28,6 +28,7 @@ use crate::catalog::{
     Cam, CoilSide, Command, ComponentKind, Params, PneuCenter, PortDomain, Side, ValveCenter, ValvePosition,
 };
 use crate::circuit::{Circuit, ComponentId, PortRef, Rotation};
+use crate::load::LoadLaw;
 use crate::units::{cm3_to_m3, lpm_to_m3s, mm2_to_m2, rpm_to_rad_s, GRAVITY};
 use laws::{restriction_conductance, RHO_ANR, R_AIR};
 
@@ -122,6 +123,8 @@ struct Element {
     /// Vérin : sens de la pesanteur sur la sortie de tige (-1 tige en haut,
     /// +1 tige en bas, 0 horizontal).
     gravity: f64,
+    /// Charges posées au bout de la tige.
+    loads: Vec<LoadLaw>,
     /// Composant relié à des nœuds d'air : débits massiques (kg/s).
     air: bool,
     /// Distributeur automatique : signal présent à gauche, à droite
@@ -249,17 +252,6 @@ fn rotary_geometry(params: &Params) -> Option<(f64, f64)> {
 /// Composant à une seule inconnue mécanique, une vitesse de rotation.
 fn spins(kind: ComponentKind) -> bool {
     matches!(kind, ComponentKind::HydraulicMotor | ComponentKind::FlowDivider)
-}
-
-fn load_mass(params: &Params) -> f64 {
-    match *params {
-        Params::DoubleActingCylinder { load_mass_kg, .. }
-        | Params::SingleActingCylinder { load_mass_kg, .. }
-        | Params::DoubleRodCylinder { load_mass_kg, .. }
-        | Params::PneuDoubleActingCylinder { load_mass_kg, .. }
-        | Params::PneuSingleActingCylinder { load_mass_kg, .. } => load_mass_kg.max(0.0),
-        _ => 0.0,
-    }
 }
 
 /// Passages ouverts d'un distributeur : paires d'orifices reliés.
@@ -501,6 +493,7 @@ impl Simulation {
                 driver: drivers.get(&c.id).copied(),
                 speed: 0.0,
                 gravity,
+                loads: Vec::new(),
                 air: on_air,
                 signals: [false; 2],
             });
@@ -544,6 +537,13 @@ impl Simulation {
         for el in &mut self.elements {
             if let Some(c) = circuit.component(el.id) {
                 el.params = c.params.clone();
+            }
+            el.loads.clear();
+            for c in &circuit.components {
+                match &c.params {
+                    Params::Load { cylinder, law } if *cylinder == Some(el.id) => el.loads.push(law.clone()),
+                    _ => {}
+                }
             }
             let rpm = el.driver.and_then(|m| self.motors.get(&m));
             el.speed = rpm.map_or(0.0, |n| rpm_to_rad_s(*n));
@@ -1067,7 +1067,9 @@ impl Simulation {
                     return 0.0;
                 };
                 let (x, v) = (u[m], u[m + 1]);
-                let load = load_mass(&el.params);
+                let own = el.params.rod_mass_kg();
+                let blocks: f64 = el.loads.iter().map(LoadLaw::mass_kg).sum();
+                let load = own + blocks;
                 let (mass, friction) = if el.air {
                     (air.piston_mass + load, air.friction(v))
                 } else {
@@ -1097,10 +1099,21 @@ impl Simulation {
                 }
                 let driving = matches!(el.params, Params::DoubleActingCylinder { driving_load: true, .. });
                 force += if driving {
-                    load * GRAVITY
+                    own * GRAVITY + el.gravity * blocks * GRAVITY
                 } else {
                     el.gravity * load * GRAVITY
                 };
+                for law in &el.loads {
+                    let mut resist = law.force_n(x * 1000.0);
+                    if let LoadLaw::Stop { stiffness_n_mm, .. } = law {
+                        // Contact amorti, qui ne retient pas la tige.
+                        if resist > 0.0 {
+                            let damping = 2.0 * (stiffness_n_mm * 1000.0 * mass).sqrt();
+                            resist = (resist + damping * v).max(0.0);
+                        }
+                    }
+                    force -= resist;
+                }
                 force / mass
             }
             Params::HydraulicMotor {
@@ -1401,6 +1414,20 @@ impl Simulation {
         };
         let shaft = self.shaft_power_w(circuit, id)?;
         Some(crate::calc::absorbed_power(shaft, efficiency_pct))
+    }
+
+    /// Effort qu'une charge oppose à la sortie de la tige (N), poids compris.
+    pub fn load_force_n(&self, circuit: &Circuit, id: ComponentId) -> Option<f64> {
+        let Params::Load {
+            cylinder: Some(cylinder),
+            law,
+        } = &circuit.component(id)?.params
+        else {
+            return None;
+        };
+        let el = self.elements.iter().find(|e| e.id == *cylinder)?;
+        let x = self.rod(*cylinder)?.position_mm;
+        Some(law.force_n(x) - el.gravity * law.mass_kg() * GRAVITY)
     }
 
     /// Pression la plus haute du circuit (bar).

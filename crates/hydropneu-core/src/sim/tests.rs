@@ -502,3 +502,100 @@ fn a_pilot_operated_valve_turns_the_rotary_actuator() {
     assert_eq!(c.component(main).unwrap().params.active_cell(), Some(2));
     assert!(sim.rotation(rotary).unwrap().0 < 1.0);
 }
+
+fn with_load(law: crate::LoadLaw) -> (Circuit, ComponentId, ComponentId) {
+    let mut c = montage1();
+    let cylinder = find(&c, K::DoubleActingCylinder);
+    let load = c.add(
+        Params::Load {
+            cylinder: Some(cylinder),
+            law,
+        },
+        crate::circuit::GridPos::new(0, 0),
+    );
+    set_valve(&mut c, ValvePosition::Left);
+    (c, cylinder, load)
+}
+
+/// Pression côté fond et sortie (mm) après `t` secondes.
+fn pushed(c: &Circuit, cylinder: ComponentId, t: f64) -> (f64, f64) {
+    let mut sim = Simulation::new(c);
+    sim.advance(c, t).unwrap();
+    let p = sim.pressure_bar(c, &PortRef::new(cylinder, "cap")).unwrap();
+    (p, sim.rod(cylinder).unwrap().position_mm)
+}
+
+/// Un bloc « masse » vaut la masse réglée dans le vérin.
+#[test]
+fn a_mass_block_equals_the_cylinder_mass() {
+    let (a, cylinder, load) = with_load(crate::LoadLaw::Mass { mass_kg: 2000.0 });
+    let mut b = montage1();
+    set_load(&mut b, 2000.0);
+    set_valve(&mut b, ValvePosition::Left);
+    let ((pa, xa), (pb, xb)) = (pushed(&a, cylinder, 2.0), pushed(&b, cylinder, 2.0));
+    assert!((pa - pb).abs() < 1e-6 && (xa - xb).abs() < 1e-6, "{pa} {pb} {xa} {xb}");
+    let mut sim = Simulation::new(&a);
+    sim.advance(&a, 0.1).unwrap();
+    assert!(within(
+        sim.load_force_n(&a, load).unwrap(),
+        2000.0 * crate::units::GRAVITY,
+        0.01
+    ));
+}
+
+/// Effort constant et ressort : la pression monte de F / A (A = 78,54 cm²).
+#[test]
+fn forces_raise_the_pressure() {
+    let (free, cylinder, _) = with_load(crate::LoadLaw::Constant { force_n: 0.0 });
+    let (p0, _) = pushed(&free, cylinder, 2.0);
+    let (c, _, _) = with_load(crate::LoadLaw::Constant { force_n: 20_000.0 });
+    let (p, _) = pushed(&c, cylinder, 2.0);
+    let area = calc::disc_area_cm2(100.0);
+    assert!(within(p - p0, 20_000.0 / (area * 10.0), 2.0), "{p} - {p0}");
+    let (c, _, load) = with_load(crate::LoadLaw::Spring {
+        force_n: 5_000.0,
+        stiffness_n_mm: 500.0,
+    });
+    let (p, x) = pushed(&c, cylinder, 2.0);
+    let force = 5_000.0 + 500.0 * x;
+    assert!(within(p - p0, force / (area * 10.0), 3.0), "{p} - {p0} à {x} mm");
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 2.0).unwrap();
+    assert!(within(sim.load_force_n(&c, load).unwrap(), force, 0.1));
+}
+
+/// Pièce à serrer : la tige s'y arrête, sous l'effort du tarage.
+#[test]
+fn a_clamped_part_stops_the_rod() {
+    let (c, cylinder, load) = with_load(crate::LoadLaw::Stop {
+        position_mm: 20.0,
+        stiffness_n_mm: 50_000.0,
+    });
+    let (p, x) = pushed(&c, cylinder, 4.0);
+    assert!((100.0..103.0).contains(&p), "{p} bar");
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 4.0).unwrap();
+    let clamp = sim.load_force_n(&c, load).unwrap();
+    let thrust = calc::thrust_n(p, calc::disc_area_cm2(100.0));
+    assert!(within(clamp, thrust, 5.0), "serrage {clamp} N, poussée {thrust} N");
+    assert!(within(x, 20.0 + clamp / 50_000.0, 0.5), "{x} mm");
+}
+
+/// Marche plus haute que la poussée : la tige s'y arrête, et le calcul
+/// continue.
+#[test]
+fn a_step_in_the_curve_stops_the_rod() {
+    let (c, cylinder, load) = with_load(crate::LoadLaw::Curve {
+        points: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 200_000.0]],
+    });
+    let (p, x) = pushed(&c, cylinder, 4.0);
+    assert!(
+        (100.0..103.0).contains(&p) && (20.0..20.1).contains(&x),
+        "{p} bar, {x} mm"
+    );
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 4.0).unwrap();
+    let force = sim.load_force_n(&c, load).unwrap();
+    let thrust = calc::thrust_n(p, calc::disc_area_cm2(100.0));
+    assert!(within(force, thrust, 5.0), "{force} N, poussée {thrust} N");
+}

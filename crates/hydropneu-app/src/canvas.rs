@@ -45,9 +45,28 @@ fn screen_bounds(c: &Component, tf: &Transform) -> Rect {
     Rect::from_two_pos(tf.to_screen([x0, y0]), tf.to_screen([x1, y1]))
 }
 
+/// Sortie (0 à 1) de la tige qui porte une charge, en simulation.
+fn load_extension(doc: &Document, c: &Component) -> Option<f32> {
+    let Params::Load { cylinder, .. } = c.params else {
+        return None;
+    };
+    let rod = doc.run.as_ref()?.engine.rod(cylinder?)?;
+    Some(rod.extension as f32)
+}
+
+/// Déplacement d'une charge avec sa tige, en pas de grille.
+fn load_offset(doc: &Document, c: &Component) -> Vec2 {
+    let e = load_extension(doc, c).unwrap_or(0.0);
+    let [x, y] = sym::rotate(sym::load_shift(e), c.rotation);
+    vec2(x, y)
+}
+
 /// Comme [`screen_bounds`], étendu au corps coulissé d'un distributeur.
 fn shown_bounds(doc: &Document, c: &Component, tf: &Transform) -> Rect {
     let rest = screen_bounds(c, tf);
+    if c.kind() == ComponentKind::Load {
+        return rest.translate(load_offset(doc, c) * tf.scale);
+    }
     let shift = doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0);
     if shift == 0.0 {
         return rest;
@@ -515,6 +534,13 @@ fn paint_instrument_values(
                     .map_or("—".to_owned(), |(a, w)| format!("{} ° · {} °/s", fr(a, 0), fr(w, 0)));
                 (text, pal.accent)
             }
+            ComponentKind::Load => {
+                let text = run
+                    .engine
+                    .load_force_n(&doc.circuit, c.id)
+                    .map_or("vérin ?".to_owned(), |f| format!("{} N", fr(f, 0)));
+                (text, pal.accent)
+            }
             ComponentKind::Tachometer => {
                 let text = match c.params {
                     Params::Tachometer { shaft: Some(shaft) } => run
@@ -826,6 +852,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     }
 
     animate_valves(ui.ctx(), doc);
+    doc.circuit.place_loads();
     let tf = Transform::of(rect, &doc.view);
     doc.hovered = resp.hover_pos().and_then(|p| hit(doc, &tf, p));
 
@@ -902,7 +929,14 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                         start.x + (w[0] - origin[0]).round() as i32,
                         start.y + (w[1] - origin[1]).round() as i32,
                     );
-                    let current = doc.circuit.component(id).map(|c| c.pos);
+                    // En marche, une charge est dessinée au bout de la tige
+                    // sortie, loin de sa place : elle se déplace à l'arrêt.
+                    let running = doc.run.is_some();
+                    let current = doc
+                        .circuit
+                        .component(id)
+                        .filter(|c| !(running && c.kind() == ComponentKind::Load))
+                        .map(|c| c.pos);
                     if current.is_some_and(|pos| pos != target) {
                         if !*moved {
                             *moved = true;
@@ -912,6 +946,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                             c.pos = target;
                         }
                         doc.circuit.reroute(id);
+                        doc.circuit.attach_load(id);
                     }
                 }
             }
@@ -919,6 +954,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         }
     }
     if resp.drag_stopped() {
+        if matches!(doc.drag, Drag::Move { moved: true, .. }) {
+            doc.drop_empty_checkpoint();
+        }
         if let Drag::Wire { from, .. } = std::mem::take(&mut doc.drag) {
             let end = resp.interact_pointer_pos().or(resp.hover_pos());
             if let Some(end) = end {
@@ -983,6 +1021,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                 r.engine
                     .rod(c.id)
                     .map(|rod| rod.extension)
+                    .or_else(|| load_extension(doc, c).map(f64::from))
                     .or_else(|| {
                         let (angle, _) = r.engine.rotation(c.id)?;
                         match c.params {
@@ -1002,10 +1041,11 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
             &tf,
             pal,
             state,
-            (
-                sym::component_symbol(&doc.circuit, c, dynamic),
-                sym::tag_anchor(c, dynamic.valve_shift),
-            ),
+            (sym::component_symbol(&doc.circuit, c, dynamic), {
+                let [x, y] = sym::tag_anchor(c, dynamic.valve_shift);
+                let d = load_offset(doc, c);
+                [x + d.x, y + d.y]
+            }),
             shown_bounds(doc, c, &tf),
         );
     }

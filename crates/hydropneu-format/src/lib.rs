@@ -62,13 +62,14 @@ pub fn to_string(circuit: &Circuit) -> Result<String, FormatError> {
 
 /// Lit un circuit au format `.hpn`.
 pub fn from_str(text: &str) -> Result<Circuit, FormatError> {
-    let file: HpnFile = serde_json::from_str(text)?;
+    let mut file: HpnFile = serde_json::from_str(text)?;
     if file.module != MODULE {
         return Err(FormatError::WrongModule(file.module));
     }
     if file.version > VERSION {
         return Err(FormatError::TooRecent(file.version));
     }
+    file.circuit.sort_load_curves();
     Ok(file.circuit)
 }
 
@@ -84,6 +85,27 @@ mod tests {
         assert!(text.contains("\"module\": \"hydropneu\""));
         assert!(text.contains("\"type\": \"fixed_pump\""));
         assert_eq!(from_str(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn load_curves_are_sorted() {
+        use hydropneu_core::{GridPos, LoadLaw, Params};
+        let mut c = montage1();
+        let id = c.add(
+            Params::Load {
+                cylinder: None,
+                law: LoadLaw::Curve {
+                    points: vec![[100.0, 3.0], [-5.0, 1.0], [50.0, 2.0]],
+                },
+            },
+            GridPos::new(0, 0),
+        );
+        let back = from_str(&to_string(&c).unwrap()).unwrap();
+        let Params::Load { law, .. } = &back.component(id).unwrap().params else {
+            panic!("charge");
+        };
+        let points = vec![[0.0, 1.0], [50.0, 2.0], [100.0, 3.0]];
+        assert_eq!(law, &LoadLaw::Curve { points });
     }
 
     #[test]

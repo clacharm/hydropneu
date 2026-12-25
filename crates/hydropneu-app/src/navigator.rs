@@ -2,8 +2,8 @@
 
 use egui::{CollapsingHeader, RichText, Ui};
 use hydropneu_core::{
-    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, Params, PneuCenter, PortRef, ValveCenter,
-    ValvePosition,
+    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, LoadLaw, Params, PneuCenter, PortRef,
+    ValveCenter, ValvePosition,
 };
 use hydropneu_ui::widgets::{card, card_header};
 use hydropneu_ui::Palette;
@@ -159,6 +159,24 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
         return Vec::new();
     };
     match c.params {
+        Params::Load { cylinder, ref law } => {
+            let rod = cylinder.and_then(|id| circuit.component(id));
+            let mut lines = vec![match rod {
+                Some(r) => format!("Au bout de la tige de {}", r.tag),
+                None => "Sur aucun vérin : la glisser au bout d'une tige".to_owned(),
+            }];
+            match law {
+                LoadLaw::Mass { mass_kg } => lines.push(format!(
+                    "Poids : {} N, selon l'orientation du vérin",
+                    fr(mass_kg * hydropneu_core::units::GRAVITY, 0)
+                )),
+                LoadLaw::Spring { .. } => {
+                    lines.push(format!("À 100 mm : {} N", fr(law.force_n(100.0), 0)));
+                }
+                _ => {}
+            }
+            lines
+        }
         Params::ElectricMotor {
             rated_power_kw,
             efficiency_pct,
@@ -488,6 +506,13 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         .map(|c| (c.id, c.tag.clone()))
         .collect();
     let shafts = shafts(&doc.circuit);
+    let rods: Vec<(ComponentId, String)> = doc
+        .circuit
+        .components
+        .iter()
+        .filter(|c| c.kind().has_rod())
+        .map(|c| (c.id, format!("{} — {}", c.tag, c.kind().label())))
+        .collect();
     let relays: Vec<(ComponentId, String)> = doc
         .circuit
         .components
@@ -539,6 +564,10 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                 ));
             }
         }
+        if let Params::Load { cylinder, law } = &mut comp.params {
+            edited |= load_ui(ui, pal, cylinder, law, &rods, &mut started, &mut changed);
+        }
+        let is_load = comp.kind() == hydropneu_core::ComponentKind::Load;
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");
@@ -548,10 +577,15 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                 .show(ui, |ui| {
                     for f in fields {
                         ui.label(f.label);
+                        // Une charge va de quelques newtons à des tonnes.
+                        let speed = match is_load {
+                            true => (0.01 * f.value.abs()).max(1.0),
+                            false => (f.max - f.min) / 2000.0,
+                        };
                         let r = ui.add(
                             egui::DragValue::new(f.value)
                                 .range(f.min..=f.max)
-                                .speed((f.max - f.min) / 2000.0)
+                                .speed(speed)
                                 .suffix(format!(" {}", f.unit)),
                         );
                         started |= r.drag_started() || r.gained_focus();
@@ -814,6 +848,82 @@ fn measure_rows(
         }
     }
     rows
+}
+
+/// Vérin porteur et type d'une charge ; points d'une courbe.
+fn load_ui(
+    ui: &mut Ui,
+    pal: &Palette,
+    cylinder: &mut Option<ComponentId>,
+    law: &mut LoadLaw,
+    rods: &[(ComponentId, String)],
+    started: &mut bool,
+    changed: &mut bool,
+) -> bool {
+    let mut edited = false;
+    section(ui, pal, "Vérin");
+    let name = rods.iter().find(|r| Some(r.0) == *cylinder);
+    egui::ComboBox::from_id_salt("hp_charge_verin")
+        .width(200.0)
+        .selected_text(name.map_or("aucun", |r| r.1.as_str()))
+        .show_ui(ui, |ui| {
+            edited |= ui.selectable_value(cylinder, None, "aucun").changed();
+            for (id, label) in rods {
+                edited |= ui.selectable_value(cylinder, Some(*id), label).changed();
+            }
+        });
+    section(ui, pal, "Type de charge");
+    egui::ComboBox::from_id_salt("hp_charge_type")
+        .width(200.0)
+        .selected_text(law.label())
+        .show_ui(ui, |ui| {
+            for other in LoadLaw::defaults() {
+                let same = other.label() == law.label();
+                if ui.selectable_label(same, other.label()).clicked() && !same {
+                    *law = other;
+                    edited = true;
+                }
+            }
+        });
+    match law {
+        LoadLaw::Constant { .. } => {
+            ui.label(dim(pal, "Positif : s'oppose à la sortie. Négatif : tire la tige."));
+        }
+        LoadLaw::Curve { points } => {
+            section(ui, pal, "Position et effort résistant");
+            let mut removed = None;
+            let several = points.len() > 1;
+            egui::Grid::new("hp_charge_points").num_columns(3).show(ui, |ui| {
+                for i in 0..points.len() {
+                    // Chaque position reste entre ses voisines.
+                    let low = if i == 0 { 0.0 } else { points[i - 1][0] };
+                    let high = points.get(i + 1).map_or(3000.0, |p| p[0]);
+                    let [x, f] = &mut points[i];
+                    let x = egui::DragValue::new(x).range(low..=high).suffix(" mm");
+                    let f = egui::DragValue::new(f).range(-1.0e6..=1.0e6).speed(5.0).suffix(" N");
+                    for r in [ui.add(x), ui.add(f)] {
+                        *started |= r.drag_started() || r.gained_focus();
+                        *changed |= r.changed();
+                    }
+                    if ui.add_enabled(several, egui::Button::new("×")).clicked() {
+                        removed = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(i) = removed {
+                points.remove(i);
+                edited = true;
+            }
+            if ui.button("Ajouter un point").clicked() {
+                let [x, f] = points.last().copied().unwrap_or_default();
+                points.push([(x + 50.0).min(3000.0), f]);
+                edited = true;
+            }
+        }
+        _ => {}
+    }
+    edited
 }
 
 fn section(ui: &mut Ui, pal: &Palette, title: &str) {
