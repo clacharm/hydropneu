@@ -76,6 +76,16 @@ semi-automatique A+ A− avec capteurs a0 et a1, cycle continu temporisé,
 séquences A+ B+ A− B− et A+ B+ B− A− (galets escamotables). Valeurs vérifiées contre le
 calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
 
+### Charge d'un vérin
+
+**Charge** (groupe Actionneurs) se pose au bout d'une tige et la suit ;
+glissée plus loin, elle se détache. Cinq types : masse (poids selon
+l'orientation du vérin), effort constant (négatif : il tire la tige),
+ressort (F₀ + k · x), pièce à serrer (rien avant le contact, puis très
+raide) et courbe effort-position par points. L'effort se règle pendant la
+simulation, s'affiche à côté du bloc et se trace avec les autres mesures.
+La masse réglable dans le vérin reste possible ; les deux s'ajoutent.
+
 ### Couleurs des liaisons
 
 À l'arrêt, chaque énergie a sa couleur et sa forme d'extrémité : huile en

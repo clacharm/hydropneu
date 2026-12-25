@@ -75,7 +75,8 @@ pub enum Prim {
 /// État variable d'un symbole pendant la simulation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Dynamic {
-    /// Sortie de tige d'un vérin, de 0 (rentrée) à 1 (sortie).
+    /// Sortie de tige d'un vérin, de 0 (rentrée) à 1 (sortie) ; pour une
+    /// charge, celle du vérin qui la porte.
     pub extension: f32,
     /// Coulissement du corps d'un distributeur (repère local, en pas de
     /// grille) : les orifices restent fixes et la case active vient sous les
@@ -97,8 +98,8 @@ pub fn valve_shift(params: &Params) -> f32 {
     }
 }
 
-fn translate(prim: &mut Prim, dx: f32) {
-    let mv = |v: &mut V| v[0] += dx;
+fn translate(prim: &mut Prim, [dx, dy]: V) {
+    let mv = |v: &mut V| *v = [v[0] + dx, v[1] + dy];
     match prim {
         Prim::Segment { a, b, .. } => {
             mv(a);
@@ -942,6 +943,10 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             arrow([2.95, 0.45], [3.85, -0.45], Line::Thin, &mut out);
         }
         Params::PneuThrottle { .. } => restriction(&mut out),
+        Params::Load { law, .. } => {
+            load_block(law, &mut out);
+            out.iter_mut().for_each(|p| translate(p, load_shift(dynamic.extension)));
+        }
         Params::Tachometer { .. } => {
             // Cadran « n » et l'arbre mesuré, flèche de rotation.
             out.push(Prim::Circle {
@@ -1113,7 +1118,7 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
         }
     }
     if dynamic.valve_shift != 0.0 && !cells(params.kind()).is_empty() {
-        out.iter_mut().for_each(|p| translate(p, dynamic.valve_shift));
+        out.iter_mut().for_each(|p| translate(p, [dynamic.valve_shift, 0.0]));
         // Les orifices de pilotage restent en place : la ligne s'allonge.
         if let Some(c) = params.controls().filter(|_| params.pilot_ports().is_some()) {
             let cs = cells(params.kind());
@@ -1130,6 +1135,50 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
 
 /// Corps, tige et piston d'un vérin vertical (tige vers le haut) ; masse
 /// éventuelle en bout de tige. Rend l'ordonnée du piston.
+/// Déplacement d'une charge (repère local) quand sa tige sort.
+pub fn load_shift(extension: f32) -> V {
+    [0.0, -12.0 * extension.clamp(0.0, 1.0)]
+}
+
+/// Bloc de charge : la tige pousse la face du bas (y = 2,5).
+fn load_block(law: &hydropneu_core::LoadLaw, out: &mut Vec<Prim>) {
+    use hydropneu_core::LoadLaw as L;
+    out.push(rect([-3.0, -2.5], [3.0, 2.5], Line::Normal, Some(Paint::Background)));
+    let text = |pos, text| Prim::Text { pos, text, size: 2.2 };
+    match law {
+        L::Mass { .. } => out.push(text([0.0, 0.0], "m")),
+        L::Constant { force_n } => {
+            let (a, b) = if *force_n < 0.0 { (1.7, -1.7) } else { (-1.7, 1.7) };
+            arrow([-1.3, a], [-1.3, b], Line::Normal, out);
+            out.push(text([1.0, 0.0], "F"));
+        }
+        L::Spring { .. } => {
+            let zigzag: Vec<V> = (0..=8)
+                .map(|i| {
+                    let x = [0.0, 1.2, 0.0, -1.2][i % 4];
+                    [x, 2.0 - 0.5 * i as f32]
+                })
+                .collect();
+            out.push(polyline(&zigzag, Line::Normal));
+            out.push(seg([-2.0, -2.0], [2.0, -2.0], Line::Normal));
+        }
+        L::Stop { .. } => {
+            // Mors et pièce hachurée.
+            out.push(seg([-2.2, 0.4], [2.2, 0.4], Line::Thick));
+            for x in [-1.8, -0.6, 0.6, 1.8] {
+                out.push(seg([x, 0.4], [x + 0.8, -1.8], Line::Thin));
+            }
+        }
+        L::Curve { .. } => {
+            out.push(polyline(&[[-2.2, -1.8], [-2.2, 1.7], [2.3, 1.7]], Line::Thin));
+            out.push(polyline(
+                &[[-2.2, 1.4], [-0.6, 0.9], [0.6, -0.8], [2.0, -1.3]],
+                Line::Normal,
+            ));
+        }
+    }
+}
+
 fn cylinder(dynamic: Dynamic, load_mass_kg: f64, out: &mut Vec<Prim>) -> f32 {
     let e = dynamic.extension.clamp(0.0, 1.0);
     let piston_y = 6.0 - 12.0 * e;
@@ -1402,6 +1451,7 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::SuctionCup => [-2.5, -3.0, 2.5, 2.0],
         K::PneuThrottle => [-1.6, -3.0, 1.6, 3.0],
         K::Tachometer => [-1.8, -1.8, 1.8, 2.8],
+        K::Load => [-3.0, -2.5, 3.0, 2.5],
         K::Wattmeter => [-1.8, -3.0, 1.8, 3.0],
         K::PneuSingleActingCylinder | K::PneuDoubleActingCylinder => [-2.2, -9.5, 2.2, 8.0],
         K::ShuttleValve | K::TwoPressureValve => [-3.0, -2.0, 3.0, 1.2],

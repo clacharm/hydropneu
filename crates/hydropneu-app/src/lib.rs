@@ -774,12 +774,24 @@ impl HydroPneuApp {
                 if let hydropneu_core::Params::Tachometer { shaft } = &mut params {
                     *shaft = navigator::shafts(&doc.circuit).first().map(|s| s.0);
                 }
+                // Une charge va sur le vérin choisi, sinon sur le premier libre.
+                if let hydropneu_core::Params::Load { cylinder, .. } = &mut params {
+                    let chosen = doc.selection.and_then(|id| doc.circuit.component(id));
+                    let chosen = chosen.filter(|c| c.kind().has_rod()).map(|c| c.id);
+                    *cylinder = chosen.or_else(|| doc.circuit.free_rod());
+                }
                 let id = doc.circuit.add(params, pos);
+                doc.circuit.place_loads();
                 doc.selection = Some(id);
-                self.status = format!(
-                    "{} inséré au centre de la vue : le glisser pour le placer.",
-                    kind.label()
-                );
+                self.status = if kind == ComponentKind::Load {
+                    "Charge insérée : la glisser au bout d'une tige pour l'accrocher, plus loin pour la détacher."
+                        .to_owned()
+                } else {
+                    format!(
+                        "{} inséré au centre de la vue : le glisser pour le placer.",
+                        kind.label()
+                    )
+                };
             }
             Action::Rotate => {
                 if let Some(id) = doc.selection {
@@ -1830,6 +1842,77 @@ mod tests {
             let shapes = ctx.run(input, |ctx| app.show(ctx)).shapes;
             let svg = snapshot_svg::render(&shapes, screen, app.palette().app_bar);
             std::fs::write(out.join(format!("ruban-{name}.svg")), svg).unwrap();
+        }
+    }
+
+    /// Une charge insérée va sur le vérin, suit sa tige, se règle en marche
+    /// et s'enregistre avec le schéma.
+    #[test]
+    fn a_load_sits_on_the_rod() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::OpenExample(examples::Example::ALL[0]), &ctx);
+        run_frame(&mut app, &ctx);
+        app.run(Action::Insert(ComponentKind::Load), &ctx);
+        let load = app.doc().unwrap().selection.unwrap();
+        let on = |app: &mut HydroPneuApp| match app.doc().unwrap().circuit.component(load).unwrap().params {
+            hydropneu_core::Params::Load { cylinder, .. } => cylinder,
+            _ => None,
+        };
+        let cylinder = on(&mut app).expect("sur le vérin du montage 1");
+        app.run(Action::SimStart, &ctx);
+        for _ in 0..3 {
+            run_frame(&mut app, &ctx);
+        }
+        let texts = drawn_texts(&mut app, &ctx);
+        assert!(texts.iter().any(|(t, _)| t == "200 N"), "{texts:?}");
+        app.run(Action::SimStop, &ctx);
+        let text = hydropneu_format::to_string(&app.doc().unwrap().circuit).unwrap();
+        let back = hydropneu_format::from_str(&text).unwrap();
+        assert_eq!(&back, &app.doc().unwrap().circuit);
+        // Vérin supprimé : la charge reste, libre.
+        app.doc().unwrap().selection = Some(cylinder);
+        app.run(Action::Delete, &ctx);
+        run_frame(&mut app, &ctx);
+        assert_eq!(on(&mut app), None);
+    }
+
+    /// Images du bloc « Charge » (`HYDROPNEU_PLANCHE` : dossier).
+    #[test]
+    #[ignore = "outil manuel"]
+    fn zz_planche_ruban_charge() {
+        let out = std::path::PathBuf::from(std::env::var("HYDROPNEU_PLANCHE").unwrap());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0));
+        for (k, law) in hydropneu_core::LoadLaw::defaults().into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            let mut app = HydroPneuApp::new();
+            app.run(Action::OpenExample(examples::Example::ALL[0]), &ctx);
+            run_frame(&mut app, &ctx);
+            app.run(Action::Insert(ComponentKind::Load), &ctx);
+            let doc = app.doc().unwrap();
+            let id = doc.selection.unwrap();
+            if let Some(hydropneu_core::Params::Load { law: l, .. }) =
+                doc.circuit.component_mut(id).map(|c| &mut c.params)
+            {
+                *l = law;
+            }
+            for c in &mut doc.circuit.components {
+                if let hydropneu_core::Params::Valve43 { position, .. } = &mut c.params {
+                    *position = hydropneu_core::ValvePosition::Left;
+                }
+            }
+            app.run(Action::SimStart, &ctx);
+            app.tab = RibbonTab::Schema;
+            for _ in 0..90 {
+                run_frame(&mut app, &ctx);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let shapes = ctx.run(input, |ctx| app.show(ctx)).shapes;
+            let svg = snapshot_svg::render(&shapes, screen, app.palette().app_bar);
+            std::fs::write(out.join(format!("charge-{k}.svg")), svg).unwrap();
         }
     }
 

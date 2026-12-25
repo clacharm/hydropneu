@@ -119,7 +119,11 @@ pub fn ribbon_button(
     enabled: bool,
     paint_icon: impl FnOnce(&Painter, Rect),
 ) -> Response {
-    let size = vec2(80.0, 70.0);
+    // Au plus juste, sans couper le libellé.
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), pal.text);
+    let size = vec2((text.size().x + 6.0).max(70.0), 70.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         let p = ui.painter().with_clip_rect(rect);
