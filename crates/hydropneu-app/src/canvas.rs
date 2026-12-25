@@ -929,7 +929,14 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
                         start.x + (w[0] - origin[0]).round() as i32,
                         start.y + (w[1] - origin[1]).round() as i32,
                     );
-                    let current = doc.circuit.component(id).map(|c| c.pos);
+                    // En marche, une charge est dessinée au bout de la tige
+                    // sortie, loin de sa place : elle se déplace à l'arrêt.
+                    let running = doc.run.is_some();
+                    let current = doc
+                        .circuit
+                        .component(id)
+                        .filter(|c| !(running && c.kind() == ComponentKind::Load))
+                        .map(|c| c.pos);
                     if current.is_some_and(|pos| pos != target) {
                         if !*moved {
                             *moved = true;
@@ -947,6 +954,9 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
         }
     }
     if resp.drag_stopped() {
+        if matches!(doc.drag, Drag::Move { moved: true, .. }) {
+            doc.drop_empty_checkpoint();
+        }
         if let Drag::Wire { from, .. } = std::mem::take(&mut doc.drag) {
             let end = resp.interact_pointer_pos().or(resp.hover_pos());
             if let Some(end) = end {

@@ -567,6 +567,7 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         if let Params::Load { cylinder, law } = &mut comp.params {
             edited |= load_ui(ui, pal, cylinder, law, &rods, &mut started, &mut changed);
         }
+        let is_load = comp.kind() == hydropneu_core::ComponentKind::Load;
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");
@@ -576,10 +577,15 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                 .show(ui, |ui| {
                     for f in fields {
                         ui.label(f.label);
+                        // Une charge va de quelques newtons à des tonnes.
+                        let speed = match is_load {
+                            true => (0.01 * f.value.abs()).max(1.0),
+                            false => (f.max - f.min) / 2000.0,
+                        };
                         let r = ui.add(
                             egui::DragValue::new(f.value)
                                 .range(f.min..=f.max)
-                                .speed((f.max - f.min) / 2000.0)
+                                .speed(speed)
                                 .suffix(format!(" {}", f.unit)),
                         );
                         started |= r.drag_started() || r.gained_focus();

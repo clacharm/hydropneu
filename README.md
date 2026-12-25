@@ -84,7 +84,8 @@ l'orientation du vérin), effort constant (négatif : il tire la tige),
 ressort (F₀ + k · x), pièce à serrer (rien avant le contact, puis très
 raide) et courbe effort-position par points. L'effort se règle pendant la
 simulation, s'affiche à côté du bloc et se trace avec les autres mesures.
-La masse réglable dans le vérin reste possible ; les deux s'ajoutent.
+La masse réglable dans le vérin reste possible ; les deux s'ajoutent. La
+charge se déplace à l'arrêt ; en marche, elle suit la tige.
 
 ### Couleurs des liaisons
 

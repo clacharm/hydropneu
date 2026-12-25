@@ -580,3 +580,22 @@ fn a_clamped_part_stops_the_rod() {
     assert!(within(clamp, thrust, 5.0), "serrage {clamp} N, poussée {thrust} N");
     assert!(within(x, 20.0 + clamp / 50_000.0, 0.5), "{x} mm");
 }
+
+/// Marche plus haute que la poussée : la tige s'y arrête, et le calcul
+/// continue.
+#[test]
+fn a_step_in_the_curve_stops_the_rod() {
+    let (c, cylinder, load) = with_load(crate::LoadLaw::Curve {
+        points: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 200_000.0]],
+    });
+    let (p, x) = pushed(&c, cylinder, 4.0);
+    assert!(
+        (100.0..103.0).contains(&p) && (20.0..20.1).contains(&x),
+        "{p} bar, {x} mm"
+    );
+    let mut sim = Simulation::new(&c);
+    sim.advance(&c, 4.0).unwrap();
+    let force = sim.load_force_n(&c, load).unwrap();
+    let thrust = calc::thrust_n(p, calc::disc_area_cm2(100.0));
+    assert!(within(force, thrust, 5.0), "{force} N, poussée {thrust} N");
+}

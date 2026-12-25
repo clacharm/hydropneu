@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{ComponentKind, Params};
-use crate::circuit::{Circuit, ComponentId, GridPos, Rotation};
+use crate::circuit::{Circuit, Component, ComponentId, GridPos, Rotation};
 
 /// Effort de la charge. Positif : il s'oppose à la sortie de la tige.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,17 +78,26 @@ impl LoadLaw {
     }
 }
 
+/// Largeur minimale (mm) d'une marche : un effort qui saute d'un coup
+/// laisserait la tige sans équilibre, et le calcul sans solution.
+const STEP_MM: f64 = 0.1;
+
 /// `points` rangés par position croissante.
 fn interpolate(points: &[[f64; 2]], x: f64) -> f64 {
-    let after = points.iter().position(|p| p[0] > x);
-    match after {
-        Some(0) => points[0][1],
-        Some(i) => {
-            let ([xa, fa], [xb, fb]) = (points[i - 1], points[i]);
-            fa + (fb - fa) * (x - xa) / (xb - xa)
-        }
-        None => points.last().map_or(0.0, |p| p[1]),
+    let Some(([mut xa, mut fa], rest)) = points.split_first().map(|(p, r)| (*p, r)) else {
+        return 0.0;
+    };
+    if x <= xa {
+        return fa;
     }
+    for &[xb, fb] in rest {
+        let xb = xb.max(xa + STEP_MM);
+        if x < xb {
+            return fa + (fb - fa) * (x - xa) / (xb - xa);
+        }
+        (xa, fa) = (xb, fb);
+    }
+    fa
 }
 
 /// Distance entre le vérin et sa charge, dans le repère du vérin (tige vers
@@ -147,13 +156,15 @@ impl Circuit {
         let Some(at) = self.component(load).map(|c| c.pos) else {
             return;
         };
-        let on = |id| {
-            move |c: &&crate::circuit::Component| {
-                c.id != load && matches!(c.params, Params::Load { cylinder: Some(x), .. } if x == id)
-            }
-        };
+        let on = |c: &Component, id| matches!(c.params, Params::Load { cylinder: Some(x), .. } if x == id);
+        let index = self.components.iter().position(|c| c.id == load).unwrap_or(0);
         let near = self.components.iter().filter_map(|c| {
-            let below = self.components.iter().filter(on(c.id)).count() as i32;
+            // Déjà sur ce vérin : sa place, au-dessus de celles d'avant.
+            let others = match on(&self.components[index], c.id) {
+                true => &self.components[..index],
+                false => &self.components[..],
+            };
+            let below = others.iter().filter(|o| on(o, c.id)).count() as i32;
             let (p, _) = self.load_place(c.id, below)?;
             let d = (p.x - at.x).abs().max((p.y - at.y).abs());
             (d <= REACH).then_some((d, c.id))
@@ -163,6 +174,26 @@ impl Circuit {
             *cylinder = found;
         }
         self.place_loads();
+    }
+
+    /// Charge accrochée à une tige, qui fixe sa place et son orientation.
+    pub fn is_on_a_rod(&self, id: ComponentId) -> bool {
+        self.component(id)
+            .is_some_and(|c| matches!(c.params, Params::Load { cylinder: Some(_), .. }))
+    }
+
+    /// Range les points des courbes par position (fichier écrit à la main).
+    pub fn sort_load_curves(&mut self) {
+        for c in &mut self.components {
+            if let Params::Load {
+                law: LoadLaw::Curve { points },
+                ..
+            } = &mut c.params
+            {
+                points.iter_mut().for_each(|p| p[0] = p[0].clamp(0.0, 3000.0));
+                points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            }
+        }
     }
 
     /// Premier vérin sans charge.
@@ -209,11 +240,33 @@ mod tests {
         let f = [-5.0, 0.0, 25.0, 50.0, 75.0, 100.0, 400.0].map(|x| curve.force_n(x));
         assert_eq!(f, [0.0, 0.0, 50.0, 100.0, 200.0, 300.0, 300.0]);
         assert_eq!(LoadLaw::Curve { points: vec![] }.force_n(3.0), 0.0);
-        // Deux points à la même position : une marche, pas une division par 0.
+        // Deux points à la même position : une marche étalée sur 0,1 mm.
         let step = LoadLaw::Curve {
             points: vec![[0.0, 1.0], [10.0, 1.0], [10.0, 9.0]],
         };
-        assert_eq!((step.force_n(9.0), step.force_n(10.0)), (1.0, 9.0));
+        assert_eq!((step.force_n(10.0), step.force_n(10.2)), (1.0, 9.0));
+        assert!((step.force_n(10.05) - 5.0).abs() < 1e-6);
+    }
+
+    /// Deux charges : écarter un peu celle du bas ne la détache pas.
+    #[test]
+    fn stacked_loads_stay_attached() {
+        let mut c = montage1();
+        let cylinder = c.free_rod();
+        let block = || Params::Load {
+            cylinder,
+            law: LoadLaw::Mass { mass_kg: 1.0 },
+        };
+        let ids = [c.add(block(), GridPos::new(0, 0)), c.add(block(), GridPos::new(0, 0))];
+        c.place_loads();
+        let places = |c: &Circuit| ids.map(|id| c.component(id).unwrap().pos);
+        let rest = places(&c);
+        assert_eq!(rest, [GridPos::new(0, -34), GridPos::new(0, -39)]);
+        for id in ids {
+            c.component_mut(id).unwrap().pos.x += 1;
+            c.attach_load(id);
+            assert_eq!(places(&c), rest);
+        }
     }
 
     /// Le bloc s'accroche près d'une tige, suit le vérin, se détache.

@@ -794,7 +794,7 @@ impl HydroPneuApp {
                 };
             }
             Action::Rotate => {
-                if let Some(id) = doc.selection {
+                if let Some(id) = doc.selection.filter(|id| !doc.circuit.is_on_a_rod(*id)) {
                     doc.checkpoint();
                     if let Some(c) = doc.circuit.component_mut(id) {
                         c.rotation = c.rotation.next();
@@ -803,7 +803,7 @@ impl HydroPneuApp {
                 }
             }
             Action::Mirror => {
-                if let Some(id) = doc.selection {
+                if let Some(id) = doc.selection.filter(|id| !doc.circuit.is_on_a_rod(*id)) {
                     doc.checkpoint();
                     if let Some(c) = doc.circuit.component_mut(id) {
                         c.mirrored = !c.mirrored;
@@ -1860,6 +1860,11 @@ mod tests {
             _ => None,
         };
         let cylinder = on(&mut app).expect("sur le vérin du montage 1");
+        // Tenue par la tige : la tourner seule n'a pas de sens.
+        let before = app.doc().unwrap().circuit.clone();
+        app.run(Action::Rotate, &ctx);
+        app.run(Action::Mirror, &ctx);
+        assert_eq!(app.doc().unwrap().circuit, before);
         app.run(Action::SimStart, &ctx);
         for _ in 0..3 {
             run_frame(&mut app, &ctx);
