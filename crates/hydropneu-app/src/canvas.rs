@@ -474,6 +474,21 @@ fn paint_instrument_values(
                 let w = run.engine.power_w(&doc.circuit, c.id).unwrap_or(0.0);
                 (format!("{} W", fr(w, 0)), pal.accent)
             }
+            ComponentKind::ElectricMotor => {
+                let Params::ElectricMotor { rated_power_kw, .. } = c.params else {
+                    continue;
+                };
+                let shaft = run.engine.shaft_power_w(&doc.circuit, c.id).unwrap_or(0.0);
+                let electrical = run.engine.electrical_power_w(&doc.circuit, c.id).unwrap_or(0.0);
+                let overload = shaft > rated_power_kw * 1000.0;
+                let text = format!(
+                    "utile {} W · absorbe {} W{}",
+                    fr(shaft, 0),
+                    fr(electrical, 0),
+                    if overload { " · surcharge" } else { "" }
+                );
+                (text, if overload { pal.error } else { pal.accent })
+            }
             ComponentKind::SuctionCup => {
                 let Params::SuctionCup {
                     diameter_mm,
@@ -514,18 +529,17 @@ fn paint_instrument_values(
         };
         // À droite du symbole, sous le repère (écrit en haut à droite).
         let r = shown_bounds(doc, c, tf);
-        value_badge(
-            painter,
-            r.right_bottom() + vec2(6.0, 0.0),
-            Align2::LEFT_BOTTOM,
-            &text,
-            pal,
-            accent,
-        );
+        // Moteur : dessous, vers la gauche, pour ne pas couvrir sa pompe.
+        let (at, align) = if c.kind() == ComponentKind::ElectricMotor {
+            (r.right_bottom() + vec2(0.0, 6.0), Align2::RIGHT_TOP)
+        } else {
+            (r.right_bottom() + vec2(6.0, 0.0), Align2::LEFT_BOTTOM)
+        };
+        value_badge(painter, at, align, &text, pal, accent);
     }
 }
 
-/// Orifices libres : petits cercles ; celui sous le curseur est mis en valeur.
+/// Orifices libres, dessinés selon leur énergie ([`paint_end`]) ; celui sous le curseur est mis en valeur.
 fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Palette, hovered: Option<&PortRef>) {
     let wiring = matches!(doc.drag, Drag::Wire { .. });
     let r = (0.32 * tf.scale).clamp(2.5, 6.0);
@@ -551,7 +565,11 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
                 } else {
                     pal.error.gamma_multiply(0.8)
                 };
-                painter.circle(at, r, pal.canvas, Stroke::new(1.2_f32, color));
+                let domain = match (spec.domain, doc.circuit.workspace) {
+                    (PortDomain::Fluid, hydropneu_core::Workspace::Pneumatic) => PortDomain::Pneumatic,
+                    (d, _) => d,
+                };
+                paint_end(painter, at, r, domain, pal.canvas, Stroke::new(1.2_f32, color));
             }
         }
     }
@@ -580,6 +598,71 @@ fn paint_wire_preview(painter: &Painter, doc: &Document, tf: &Transform, pal: &P
     }
 }
 
+/// Couleur d'une liaison. À l'arrêt, celle de son énergie ; en simulation,
+/// la pression, ou le potentiel d'un fil (+ 24 V marron, 0 V bleu, hors
+/// tension gris).
+fn line_color(doc: &Document, conn: &Connection, domain: PortDomain, pal: &Palette) -> Color32 {
+    use hydropneu_core::sim::Potential;
+    match (domain, &doc.run) {
+        (PortDomain::Mechanical, _) => pal.shaft,
+        (PortDomain::Electrical, None) => pal.wire,
+        (PortDomain::Electrical, Some(run)) => match run.engine.potential(&doc.circuit, &conn.a) {
+            Some(Potential::Plus) => Color32::from_rgb(0xc0, 0x6a, 0x2b),
+            Some(Potential::Zero) => Color32::from_rgb(0x2f, 0x7f, 0xd6),
+            _ => pal.pipe,
+        },
+        (PortDomain::Pneumatic, None) => pal.air,
+        (_, None) => pal.oil,
+        (_, Some(run)) => crate::simulation::PressureClass::of(
+            run.pressure(&doc.circuit, &conn.a),
+            crate::simulation::color_scale_bar(&doc.circuit),
+        )
+        .color(),
+    }
+}
+
+/// Extrémité d'une liaison ou orifice libre : disque plein pour l'huile,
+/// cercle creux pour l'air, carré pour l'électricité.
+fn paint_end(painter: &Painter, at: Pos2, r: f32, domain: PortDomain, fill: Color32, stroke: Stroke) {
+    if domain == PortDomain::Electrical {
+        let square = Rect::from_center_size(at, vec2(1.8 * r, 1.8 * r));
+        painter.rect(square, CornerRadius::ZERO, fill, stroke, StrokeKind::Middle);
+        return;
+    }
+    painter.circle(at, r, fill, stroke);
+    if !matches!(domain, PortDomain::Pneumatic | PortDomain::Mechanical) {
+        painter.circle_filled(at, 0.45 * r, stroke.color);
+    }
+}
+
+/// Extrémités des liaisons, sauf aux raccords en T (déjà marqués d'un point).
+fn paint_line_ends(painter: &Painter, doc: &Document, tf: &Transform, pal: &Palette) {
+    let r = (0.24 * tf.scale).clamp(1.8, 4.5);
+    for conn in &doc.circuit.connections {
+        let domain = doc.circuit.line_domain(conn);
+        if domain == PortDomain::Mechanical {
+            continue;
+        }
+        let color = line_color(doc, conn, domain, pal);
+        let fill = if domain == PortDomain::Pneumatic {
+            pal.canvas
+        } else {
+            color
+        };
+        for end in [&conn.a, &conn.b] {
+            let Some(c) = doc.circuit.component(end.component) else {
+                continue;
+            };
+            if c.kind() == ComponentKind::Tee {
+                continue;
+            }
+            if let Some(w) = sym::port_world(c, &end.port) {
+                paint_end(painter, tf.to_screen(w), r, domain, fill, Stroke::new(1.2_f32, color));
+            }
+        }
+    }
+}
+
 fn paint_connection(
     painter: &Painter,
     doc: &Document,
@@ -589,20 +672,10 @@ fn paint_connection(
     highlight: Option<Color32>,
 ) {
     let Some(pts) = route(doc, conn) else { return };
-    let domain = doc
-        .circuit
-        .component(conn.a.component)
-        .and_then(|c| c.kind().port(&conn.a.port))
-        .map(|p| p.domain);
-    if domain == Some(PortDomain::Electrical) {
-        // Fil : + 24 V en marron, 0 V en bleu, hors tension en gris.
-        use hydropneu_core::sim::Potential;
+    let domain = doc.circuit.line_domain(conn);
+    let color = line_color(doc, conn, domain, pal);
+    if domain == PortDomain::Electrical {
         let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
-        let color = match doc.run.as_ref().and_then(|r| r.engine.potential(&doc.circuit, &conn.a)) {
-            Some(Potential::Plus) => Color32::from_rgb(0xc0, 0x6a, 0x2b),
-            Some(Potential::Zero) => Color32::from_rgb(0x2f, 0x7f, 0xd6),
-            _ => pal.pipe,
-        };
         let width = if highlight.is_some() { 2.0 } else { 1.0 };
         painter.add(Shape::line(
             screen,
@@ -610,7 +683,7 @@ fn paint_connection(
         ));
         return;
     }
-    if domain == Some(PortDomain::Mechanical) {
+    if domain == PortDomain::Mechanical {
         // Arbre : trait double.
         let half = 0.22 * tf.scale;
         let stroke = Stroke::new(line_width(Line::Thin, tf.scale), highlight.unwrap_or(pal.shaft));
@@ -622,17 +695,7 @@ fn paint_connection(
         }
     } else {
         let screen: Vec<Pos2> = pts.iter().map(|v| tf.to_screen(*v)).collect();
-        let (color, width) = match &doc.run {
-            Some(run) => (
-                crate::simulation::PressureClass::of(
-                    run.pressure(&doc.circuit, &conn.a),
-                    crate::simulation::color_scale_bar(&doc.circuit),
-                )
-                .color(),
-                1.6,
-            ),
-            None => (pal.pipe, 1.0),
-        };
+        let width = if doc.run.is_some() { 1.6 } else { 1.0 };
         let (color, width) = match highlight {
             Some(h) => (h, width * 1.8),
             None => (color, width),
@@ -948,6 +1011,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
     if let Some(run) = &doc.run {
         paint_instrument_values(&painter, doc, run, &tf, pal);
     }
+    paint_line_ends(&painter, doc, &tf, pal);
     paint_free_ports(&painter, doc, &tf, pal, hover_port.as_ref().map(|(p, _)| p));
     if let Drag::Wire { from, to } = &doc.drag {
         paint_wire_preview(&painter, doc, &tf, pal, from, *to);

@@ -264,9 +264,11 @@ fn params(r: &Record, notes: &mut Vec<String>) -> Option<Params> {
             volumetric_efficiency_pct: v(4),
             mechanical_efficiency_pct: v(5),
         },
+        // Le fichier .h+p ne porte pas de rendement.
         code::ELECTRIC_MOTOR => Params::ElectricMotor {
             rated_power_kw: v(7),
             rated_speed_rpm: v(8),
+            efficiency_pct: hydropneu_core::catalog::default_motor_efficiency(),
         },
         code::THERMAL_ENGINE => Params::ThermalEngine {
             rated_power_kw: v(7),

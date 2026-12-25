@@ -648,6 +648,7 @@ impl ComponentKind {
             K::ElectricMotor => Params::ElectricMotor {
                 rated_power_kw: 3.0,
                 rated_speed_rpm: 1500.0,
+                efficiency_pct: default_motor_efficiency(),
             },
             K::ThermalEngine => Params::ThermalEngine {
                 rated_power_kw: 15.0,
@@ -1130,13 +1131,22 @@ pub enum CoilSide {
     Right,
 }
 
+/// Rendement d'un moteur asynchrone de 3 kW, 4 pôles, classe IE3 (%) ; aussi
+/// celui des montages enregistrés avant ce réglage.
+pub fn default_motor_efficiency() -> f64 {
+    87.7
+}
+
 /// Paramètres d'un composant ; la variante donne sa nature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Params {
+    /// Puissance utile (sur l'arbre) ; rendement supposé constant.
     ElectricMotor {
         rated_power_kw: f64,
         rated_speed_rpm: f64,
+        #[serde(default = "default_motor_efficiency")]
+        efficiency_pct: f64,
     },
     ThermalEngine {
         rated_power_kw: f64,
@@ -1574,8 +1584,13 @@ impl Params {
             Params::ElectricMotor {
                 rated_power_kw,
                 rated_speed_rpm,
-            }
-            | Params::ThermalEngine {
+                efficiency_pct,
+            } => vec![
+                field("Puissance utile", "kW", rated_power_kw, 0.1, 500.0),
+                field("Vitesse de rotation", "tr/min", rated_speed_rpm, 100.0, 6000.0),
+                field("Rendement", "%", efficiency_pct, 30.0, 100.0),
+            ],
+            Params::ThermalEngine {
                 rated_power_kw,
                 rated_speed_rpm,
             } => vec![

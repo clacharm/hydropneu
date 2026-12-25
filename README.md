@@ -76,6 +76,14 @@ semi-automatique A+ A− avec capteurs a0 et a1, cycle continu temporisé,
 séquences A+ B+ A− B− et A+ B+ B− A− (galets escamotables). Valeurs vérifiées contre le
 calcul à la main (`cargo test -j 4 -p hydropneu-core air_tests`).
 
+### Couleurs des liaisons
+
+À l'arrêt, chaque énergie a sa couleur et sa forme d'extrémité : huile en
+rouge brique avec un disque plein, air en vert d'eau avec un cercle creux,
+électricité en violet avec un carré. Les orifices encore libres ont les
+mêmes formes, en rouge. L'export SVG reprend ces couleurs. En simulation,
+la couleur montre la pression, ou le potentiel d'un fil.
+
 ### Commande électrique
 
 L'onglet **Électricité** du ruban (dans les deux espaces de travail) pose

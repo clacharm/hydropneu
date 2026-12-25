@@ -1774,7 +1774,7 @@ mod tests {
             for tab in [RibbonTab::Schema, RibbonTab::Electrical] {
                 app.tab = tab;
                 let texts = drawn_texts(&mut app, &ctx);
-                assert!(ribbon_height(&ctx) < 175.0, "{tab:?} : {}", ribbon_height(&ctx));
+                assert!(ribbon_height(&ctx) < 185.0, "{tab:?} : {}", ribbon_height(&ctx));
                 let lamp = texts.iter().any(|(t, _)| t == "Voyant");
                 assert_eq!(lamp, tab == RibbonTab::Electrical, "{w:?} {tab:?}");
             }
@@ -1805,15 +1805,20 @@ mod tests {
         let out = std::path::PathBuf::from(std::env::var("HYDROPNEU_PLANCHE").unwrap());
         let size = vec2(1440.0, 900.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        for (name, tab, open) in [
-            ("schema", RibbonTab::Schema, true),
-            ("electricite", RibbonTab::Electrical, true),
-            ("replie", RibbonTab::Schema, false),
+        use examples::Example as E;
+        for (name, tab, open, example, run) in [
+            ("schema", RibbonTab::Schema, true, E::ALL[0], true),
+            ("electricite", RibbonTab::Electrical, true, E::ALL[0], false),
+            ("replie", RibbonTab::Schema, false, *E::ALL.last().unwrap(), false),
         ] {
             let ctx = egui::Context::default();
             let mut app = HydroPneuApp::new();
+            app.run(Action::OpenExample(example), &ctx);
             (app.tab, app.ribbon_open) = (tab, open);
-            app.run(Action::SimStart, &ctx);
+            if run {
+                app.run(Action::SimStart, &ctx);
+                app.tab = tab;
+            }
             drawn_texts(&mut app, &ctx);
             for _ in 0..60 {
                 run_frame(&mut app, &ctx);

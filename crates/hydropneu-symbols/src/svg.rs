@@ -12,12 +12,16 @@ use crate::{component_symbol, connection_route, to_world, world_bounds, Dynamic,
 pub const UNIT: f32 = 10.0;
 const MARGIN: f32 = 3.0;
 
-/// Les trois teintes d'un schéma imprimé.
+/// Les teintes d'un schéma imprimé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Ink,
     Paper,
     Highlight,
+    /// Liaisons : huile, air, électricité (couleurs du thème clair).
+    Oil,
+    Air,
+    Wire,
 }
 
 impl Tone {
@@ -26,6 +30,9 @@ impl Tone {
             Tone::Ink => [0x1a, 0x1a, 0x1a],
             Tone::Paper => [0xff, 0xff, 0xff],
             Tone::Highlight => [0xd6, 0xeb, 0xf7],
+            Tone::Oil => [0xa8, 0x45, 0x2f],
+            Tone::Air => [0x0f, 0x7f, 0x76],
+            Tone::Wire => [0x7a, 0x4f, 0xc0],
         }
     }
 
@@ -166,10 +173,13 @@ pub fn circuit_drawing(circuit: &Circuit) -> Drawing {
         let Some(route) = connection_route(circuit, conn) else {
             continue;
         };
-        let mechanical = circuit
-            .component(conn.a.component)
-            .and_then(|c| c.kind().port(&conn.a.port))
-            .is_some_and(|p| p.domain == PortDomain::Mechanical);
+        let domain = circuit.line_domain(conn);
+        let mechanical = domain == PortDomain::Mechanical;
+        let tone = match domain {
+            PortDomain::Electrical => Tone::Wire,
+            PortDomain::Pneumatic => Tone::Air,
+            _ => Tone::Oil,
+        };
         let pts: Vec<V> = route.iter().map(|p| to_px(*p)).collect();
         let pen = |width, tone| {
             Some(Pen {
@@ -193,7 +203,11 @@ pub fn circuit_drawing(circuit: &Circuit) -> Drawing {
                 pts,
                 closed: false,
                 fill: None,
-                pen: Some(Pen::of(Line::Normal)),
+                pen: Some(Pen {
+                    width: if tone == Tone::Wire { 1.2 } else { 1.6 },
+                    dashed: false,
+                    tone,
+                }),
             });
         }
     }
@@ -327,6 +341,18 @@ mod tests {
             texts.count(),
             c.components.iter().filter(|c| c.kind() != ComponentKind::Tee).count()
         );
+    }
+
+    /// Huile, air et électricité ont chacun leur couleur.
+    #[test]
+    fn each_domain_has_its_color() {
+        let has = |svg: &str, t: Tone| svg.contains(&format!("stroke=\"{}\"", t.hex()));
+        let oil = circuit_svg(&examples::montage1());
+        assert!(has(&oil, Tone::Oil) && !has(&oil, Tone::Air) && !has(&oil, Tone::Wire));
+        let air = circuit_svg(&examples::pneumatique4());
+        assert!(has(&air, Tone::Air) && !has(&air, Tone::Oil));
+        let mixed = examples::Example::ALL.map(|e| circuit_svg(&e.build()));
+        assert!(mixed.iter().any(|s| has(s, Tone::Wire)));
     }
 
     #[test]
