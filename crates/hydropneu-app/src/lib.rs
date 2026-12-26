@@ -38,6 +38,8 @@ pub enum Action {
     Fit,
     ZoomIn,
     ZoomOut,
+    /// Taille réelle : 100 %.
+    ZoomReset,
     ToggleTheme,
     /// Replier le ruban (onglets seuls) ou le déplier.
     ToggleRibbon,
@@ -311,6 +313,9 @@ impl HydroPneuApp {
                     if let Some(doc) = self.docs.get_mut(self.active) {
                         canvas::show(ui, &pal, doc);
                         if let Some(a) = simulation_overlay(ui, &pal, sim) {
+                            actions.push(a);
+                        }
+                        if let Some(a) = zoom_overlay(ui, &pal, doc.view.zoom) {
                             actions.push(a);
                         }
                         if sim.started {
@@ -833,6 +838,11 @@ impl HydroPneuApp {
                 let factor = if action == Action::ZoomIn { 1.25 } else { 0.8 };
                 canvas::zoom_about(doc, rect, rect.center(), factor);
             }
+            Action::ZoomReset => {
+                let rect = doc.view.canvas_rect;
+                let factor = 1.0 / doc.view.zoom;
+                canvas::zoom_about(doc, rect, rect.center(), factor);
+            }
             Action::Check => {
                 let issues = doc.circuit.issues();
                 self.status = if issues.is_empty() {
@@ -1066,7 +1076,7 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) ->
 /// Légende des couleurs de pression, en bas à gauche du schéma.
 fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
     let canvas = ui.min_rect();
-    let size = vec2(300.0, 128.0);
+    let size = vec2(300.0, 122.0);
     let rect = egui::Rect::from_min_size(canvas.left_bottom() + vec2(14.0, -size.y - 14.0), size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         Frame::new()
@@ -1075,6 +1085,10 @@ fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
             .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 14.0;
+                let title = RichText::new("Pressions relatives (0 = pression atmosphérique)");
+                ui.label(title.size(11.0).color(pal.text_dim))
+                    .on_hover_text("Vide absolu : −1 bar environ. L'huile cavite à son approche.");
                 egui::Grid::new("hp_legende_pression")
                     .num_columns(2)
                     .spacing([10.0, 2.0])
@@ -1094,6 +1108,45 @@ fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
                     });
             });
     });
+}
+
+/// Zoom, en petit, en bas à droite du schéma.
+fn zoom_overlay(ui: &mut Ui, pal: &Palette, zoom: f32) -> Option<Action> {
+    let mut action = None;
+    let canvas = ui.min_rect();
+    let size = vec2(172.0, 36.0);
+    let rect = egui::Rect::from_min_size(canvas.right_bottom() - size - vec2(14.0, 14.0), size);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        Frame::new()
+            .fill(pal.panel.gamma_multiply(0.94))
+            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if bar_button(ui, pal, "−", "Zoom arrière (molette)", true).clicked() {
+                        action = Some(Action::ZoomOut);
+                    }
+                    let text = RichText::new(format!("{} %", (zoom * 100.0).round())).size(12.5);
+                    let reset = egui::Button::new(text.color(pal.text)).frame(false);
+                    if ui
+                        .add_sized([56.0, 30.0], reset)
+                        .on_hover_text("Revenir à 100 %")
+                        .clicked()
+                    {
+                        action = Some(Action::ZoomReset);
+                    }
+                    if bar_button(ui, pal, "+", "Zoom avant (molette)", true).clicked() {
+                        action = Some(Action::ZoomIn);
+                    }
+                    if bar_button(ui, pal, "⛶", "Voir tout le schéma (F)", true).clicked() {
+                        action = Some(Action::Fit);
+                    }
+                });
+            });
+    });
+    action
 }
 
 /// Commandes de simulation flottantes, en haut à droite du schéma.
@@ -1808,6 +1861,36 @@ mod tests {
         assert!(texts.iter().any(|(t, _)| t.starts_with("Hydraulique")));
         app.run(Action::ToggleRibbon, &ctx);
         assert!(drawn_texts(&mut app, &ctx).iter().any(|(t, _)| t == "Pompe"));
+    }
+
+    /// Boutons de zoom sur le schéma : agrandir, revenir à 100 %, tout voir.
+    #[test]
+    fn zoom_buttons_on_the_canvas() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        frame_with(&mut app, &ctx, vec![]);
+        frame_with(&mut app, &ctx, vec![]);
+        app.run(Action::Fit, &ctx);
+        frame_with(&mut app, &ctx, vec![]);
+        let zoom = |app: &HydroPneuApp| app.docs[app.active].view.zoom;
+        let corner = app.docs[app.active].view.canvas_rect.right_bottom();
+        // Milieu de chaque bouton, compté depuis le coin.
+        let click = |app: &mut HydroPneuApp, dx: f32| {
+            let p = corner - vec2(dx, 32.0);
+            frame_with(app, &ctx, vec![egui::Event::PointerMoved(p)]);
+            frame_with(app, &ctx, vec![button(p, true)]);
+            frame_with(app, &ctx, vec![button(p, false)]);
+            frame_with(app, &ctx, vec![]);
+        };
+        let fitted = zoom(&app);
+        click(&mut app, 74.0);
+        assert!((zoom(&app) / fitted - 1.25).abs() < 1e-3, "+ : {}", zoom(&app));
+        click(&mut app, 164.0);
+        assert!((zoom(&app) / fitted - 1.0).abs() < 1e-3, "− : {}", zoom(&app));
+        click(&mut app, 119.0);
+        assert!((zoom(&app) - 1.0).abs() < 1e-3, "100 % : {}", zoom(&app));
+        click(&mut app, 42.0);
+        assert!((zoom(&app) - fitted).abs() < 1e-3, "tout voir : {}", zoom(&app));
     }
 
     /// Images du ruban, pour la relecture (`HYDROPNEU_PLANCHE` : dossier).

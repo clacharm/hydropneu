@@ -599,3 +599,61 @@ fn a_step_in_the_curve_stops_the_rod() {
     let thrust = calc::thrust_n(p, calc::disc_area_cm2(100.0));
     assert!(within(force, thrust, 5.0), "{force} N, poussée {thrust} N");
 }
+
+/// Un ressort ou un effort, même énorme, ne tire jamais la pression sous le
+/// vide absolu : l'huile cavite vers -1 bar (relatif).
+#[test]
+fn a_strong_spring_never_pulls_below_vacuum() {
+    let mut worst = (0.0_f64, String::new());
+    for (example, kind) in [
+        (crate::examples::Example::Montage1, K::DoubleActingCylinder),
+        (crate::examples::Example::Pneumatique1, K::PneuDoubleActingCylinder),
+    ] {
+        for (force_n, stiffness_n_mm) in [
+            (0.0, 50.0),
+            (0.0, 500.0),
+            (0.0, 10_000.0),
+            (50_000.0, 500.0),
+            (-50_000.0, 500.0),
+            (-500_000.0, 0.0),
+        ] {
+            for cells in [[0, 1, 2], [0, 2, 1], [1, 1, 1]] {
+                let mut c = example.build();
+                let cylinder = find(&c, kind);
+                let law = crate::LoadLaw::Spring {
+                    force_n,
+                    stiffness_n_mm,
+                };
+                c.add(
+                    Params::Load {
+                        cylinder: Some(cylinder),
+                        law,
+                    },
+                    crate::circuit::GridPos::new(0, 0),
+                );
+                let valves: Vec<_> = c
+                    .components
+                    .iter()
+                    .filter(|x| x.params.active_cell().is_some())
+                    .map(|x| x.id)
+                    .collect();
+                let mut sim = Simulation::new(&c);
+                for cell in cells {
+                    for v in &valves {
+                        set_cell(&mut c, *v, cell);
+                    }
+                    for _ in 0..100 {
+                        sim.advance(&c, 0.01).unwrap();
+                        for port in ["cap", "rod"] {
+                            let p = sim.pressure_bar(&c, &PortRef::new(cylinder, port)).unwrap();
+                            if p < worst.0 {
+                                worst = (p, format!("{kind:?} {port} F0 {force_n} k {stiffness_n_mm} {cells:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!((-1.0..-0.9).contains(&worst.0), "{:.3} bar : {}", worst.0, worst.1);
+}
