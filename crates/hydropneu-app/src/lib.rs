@@ -1076,7 +1076,9 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) ->
 /// Légende des couleurs de pression, en bas à gauche du schéma.
 fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
     let canvas = ui.min_rect();
-    let size = vec2(300.0, 122.0);
+    let folded_id = egui::Id::new("hp_legende_repliee");
+    let folded = ui.data(|d| d.get_temp::<bool>(folded_id).unwrap_or(false));
+    let size = vec2(300.0, if folded { 28.0 } else { 122.0 });
     let rect = egui::Rect::from_min_size(canvas.left_bottom() + vec2(14.0, -size.y - 14.0), size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         Frame::new()
@@ -1086,9 +1088,18 @@ fn pressure_legend(ui: &mut Ui, pal: &Palette, scale: f64) {
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 14.0;
-                let title = RichText::new("Pressions relatives (0 = pression atmosphérique)");
-                ui.label(title.size(11.0).color(pal.text_dim))
-                    .on_hover_text("Vide absolu : −1 bar environ. L'huile cavite à son approche.");
+                let arrow = if folded { "▸" } else { "▾" };
+                let title = format!("{arrow} Pressions relatives (0 = pression atmosphérique)");
+                let title = RichText::new(title).size(11.0).color(pal.text_dim);
+                let tip =
+                    "Cliquer pour replier ou déplier.\nVide absolu : −1 bar environ. L'huile cavite à son approche.";
+                let label = egui::Label::new(title).selectable(false).sense(Sense::click());
+                if ui.add(label).on_hover_text(tip).clicked() {
+                    ui.data_mut(|d| d.insert_temp(folded_id, !folded));
+                }
+                if folded {
+                    return;
+                }
                 egui::Grid::new("hp_legende_pression")
                     .num_columns(2)
                     .spacing([10.0, 2.0])
@@ -1542,7 +1553,7 @@ mod tests {
             app.curves_open = false;
         }
         // Montage électrique d'exemple (HYDROPNEU_ELEC=n:t, n = 1 à 4 pour
-        // l'électropneumatique, h pour l'électrohydraulique) : le bouton à
+        // l'électropneumatique, h, h2, h3, h4 pour l'électrohydraulique) : le bouton à
         // fermeture le plus à gauche est tenu appuyé pendant t secondes.
         if let Ok(spec) = std::env::var("HYDROPNEU_ELEC") {
             let (n, t) = spec.split_once(':').unwrap_or(("1", spec.as_str()));
@@ -1551,6 +1562,9 @@ mod tests {
                 "3" => examples::Example::Electropneumatique3,
                 "4" => examples::Example::Electropneumatique4,
                 "h" => examples::Example::Electrohydraulique1,
+                "h2" => examples::Example::Electrohydraulique2,
+                "h3" => examples::Example::Electrohydraulique3,
+                "h4" => examples::Example::Electrohydraulique4,
                 _ => examples::Example::Electropneumatique1,
             };
             app.docs[0] = Document::new(example.build());
@@ -1891,6 +1905,25 @@ mod tests {
         assert!((zoom(&app) - 1.0).abs() < 1e-3, "100 % : {}", zoom(&app));
         click(&mut app, 42.0);
         assert!((zoom(&app) - fitted).abs() < 1e-3, "tout voir : {}", zoom(&app));
+    }
+
+    /// Un clic sur le titre de la légende la replie, un autre la déplie.
+    #[test]
+    fn the_pressure_legend_folds() {
+        let ctx = egui::Context::default();
+        let mut app = running_app(0.2);
+        app.docs[0].run.as_mut().unwrap().running = false;
+        let shown = |app: &mut HydroPneuApp| drawn_texts(app, &ctx).iter().any(|(t, _)| t == "Haute pression");
+        assert!(shown(&mut app));
+        for (height, visible) in [(122.0, false), (28.0, true)] {
+            frame_with(&mut app, &ctx, vec![]);
+            let corner = app.docs[app.active].view.canvas_rect.left_bottom();
+            let p = corner + vec2(80.0, -14.0 - height + 13.0);
+            frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(p)]);
+            frame_with(&mut app, &ctx, vec![button(p, true)]);
+            frame_with(&mut app, &ctx, vec![button(p, false)]);
+            assert_eq!(shown(&mut app), visible);
+        }
     }
 
     /// Images du ruban, pour la relecture (`HYDROPNEU_PLANCHE` : dossier).

@@ -798,3 +798,8 @@ Réglé le 16/12/2026 :
    Validé : sortie et rentrée selon l'appui, maintien jusqu'à l'arrêt
    (l'arrêt l'emporte sur la marche), retour en fin de course sans
    redémarrage, voyant allumé en butée et tenu au centre tandem.
+   Ajoutés le 26/12/2026, à la demande de Cédric (tout-ou-rien d'abord,
+   proportionnel plus tard) : électrohydraulique 2 (va-et-vient continu,
+   K1 marche, K2 sens, arrêt en pleine course), 3 (presse : pièce à 60 mm,
+   retour à 80 bar, 62 kN relevés) et 4 (2/2 de mise à la bâche : 0,3 bar
+   à la pompe au repos, 100 bar en butée ; K1 et K2 se verrouillent).
