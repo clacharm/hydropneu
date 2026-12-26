@@ -114,8 +114,9 @@ sur un interrupteur le bascule.
 
 Exemples : électropneumatique 1 à 4 (commande directe, commande indirecte
 par relais, marche-arrêt par auto-maintien, aller-retour par fin de
-course) et électrohydraulique 1 (4/3 à deux bobines, pressostat et
-voyant), vérifiés par `cargo test -j 4 -p hydropneu-core elec_tests`.
+course) et électrohydraulique 1 à 4 (4/3 à deux bobines, pressostat et
+voyant ; va-et-vient continu par fins de course ; presse à retour au
+pressostat ; pompe à vide au repos et relais verrouillés), vérifiés par `cargo test -j 4 -p hydropneu-core elec_tests`.
 
 Convertir un montage Hydro+Pneu en image, sans l'interface :
 
