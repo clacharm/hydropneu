@@ -64,6 +64,25 @@ impl Run {
         }
     }
 
+    /// Débit de la conduite `index` et son sens : « 6,90 L/min  P1 → T1 » ;
+    /// « — » si le montage ne le fixe pas.
+    pub fn pipe_flow_text(&self, circuit: &Circuit, index: usize) -> String {
+        let flow = self.engine.pipe_flow_lpm(circuit, index);
+        let (Some(q), Some(conn)) = (flow, circuit.connections.get(index)) else {
+            return "—".to_owned();
+        };
+        if q.abs() < 0.005 {
+            return format!("{} L/min", fr(0.0, 2));
+        }
+        let (from, to) = if q > 0.0 {
+            (&conn.a, &conn.b)
+        } else {
+            (&conn.b, &conn.a)
+        };
+        let tag = |r: &PortRef| circuit.component(r.component).map_or("?", |c| c.tag.as_str());
+        format!("{} L/min  {} → {}", fr(q.abs(), 2), tag(from), tag(to))
+    }
+
     /// Avance d'une image de durée `frame_s` (temps réel) si la simulation
     /// est en marche.
     pub fn tick(&mut self, circuit: &mut Circuit, frame_s: f64) -> Result<(), SimError> {
@@ -126,7 +145,8 @@ pub enum PressureClass {
     Depression,
 }
 
-/// Sous ce seuil (bar), la conduite est au retour, à la pression ambiante.
+/// Sous ce seuil (bar), la pression est basse : un retour au réservoir, ou une
+/// conduite qui alimente un récepteur peu chargé.
 const AMBIENT_MAX_BAR: f64 = 1.0;
 /// Fraction du tarage à partir de laquelle la pression est « haute ».
 const HIGH_FRACTION: f64 = 0.85;
@@ -165,7 +185,7 @@ impl PressureClass {
             PressureClass::Over => "Surpression",
             PressureClass::High => "Haute pression",
             PressureClass::Intermediate => "Pression intermédiaire",
-            PressureClass::Ambient => "Pression ambiante (retour)",
+            PressureClass::Ambient => "Basse pression",
             PressureClass::Depression => "Dépression",
         }
     }
@@ -241,6 +261,27 @@ mod tests {
         run.running = false;
         run.tick(&mut c, 0.05).unwrap();
         assert!((run.time() - 0.05).abs() < 1e-9);
+    }
+
+    /// Distributeur bloqué : le débit de la pompe se lit avant, dans et après
+    /// la branche du limiteur, et il est nul vers le distributeur.
+    #[test]
+    fn the_flow_text_follows_the_oil_through_the_tee() {
+        let mut c = montage1();
+        let mut run = Run::new(&c, 1.0);
+        run.advance(&mut c, 1.0).unwrap();
+        let tag = |r: &PortRef| c.component(r.component).unwrap().tag.clone();
+        let mut full = 0;
+        for (k, conn) in c.connections.iter().enumerate() {
+            let text = run.pipe_flow_text(&c, k);
+            let (a, b) = (tag(&conn.a), tag(&conn.b));
+            if [&a, &b].iter().any(|t| t.starts_with("T1")) && [&a, &b].iter().any(|t| t.starts_with("DIS")) {
+                assert_eq!(text, "0,00 L/min", "{a} – {b}");
+            }
+            full += usize::from(text.starts_with("6,90 L/min  "));
+        }
+        // Réservoir → pompe, pompe → T, T → limiteur, limiteur → réservoir.
+        assert_eq!(full, 4);
     }
 
     #[test]
