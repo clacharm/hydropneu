@@ -1,0 +1,19 @@
+# Journal des changements
+
+Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le 28/12/2026 d'après le journal Git. Aucune version n'a été étiquetée : le numéro du projet est 0.1.0 depuis le début.
+
+## [Non publié]
+
+### Ajouté
+
+- 26/12/2026 : zoom sur le schéma ; trois exemples d'électrohydraulique ; légende des pressions repliable.
+- 25/12/2026 : charge au bout de la tige d'un vérin ; onglet Électricité ; ruban repliable ; rendement du moteur électrique.
+- 17/12/2026 : pneumatique (catalogue, symboles, calcul selon ISO 6358, pilotage, galets, exemples).
+- 17/12/2026 : matériel complémentaire (tachymètre, wattmètre, étrangleur, pneumatique séquentielle, hydraulique, électropneumatique et électrohydraulique).
+- 16/12/2026 : première base. Tracé des conduites, import des fichiers Hydro+Pneu, moteur de simulation, manomètres et débitmètres, courbes avec curseurs, export CSV, compte rendu PDF, mode intégré pour ElexIA, licence MIT.
+
+### Modifié
+
+- 26/12/2026 : légende en pressions relatives.
+- 25/12/2026 : liaisons de chaque énergie distinctes à l'arrêt ; étiquette du moteur placée hors de la légende.
+- 16/12/2026 : mesures relevées toutes les millisecondes ; butées de vérin raidies.
