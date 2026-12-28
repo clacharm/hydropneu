@@ -12,6 +12,10 @@ Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le
 - 17/12/2026 : matériel complémentaire (tachymètre, wattmètre, étrangleur, pneumatique séquentielle, hydraulique, électropneumatique et électrohydraulique).
 - 16/12/2026 : première base. Tracé des conduites, import des fichiers Hydro+Pneu, moteur de simulation, manomètres et débitmètres, courbes avec curseurs, export CSV, compte rendu PDF, mode intégré pour ElexIA, licence MIT.
 
+### Corrigé
+
+- 28/12/2026 : débit d'une conduite tracée depuis un raccord en T, affiché « 0,00 L/min » ; « Basse pression » au lieu de « Pression ambiante (retour) », qui s'affichait aussi sur une conduite d'alimentation.
+
 ### Modifié
 
 - 26/12/2026 : légende en pressions relatives.

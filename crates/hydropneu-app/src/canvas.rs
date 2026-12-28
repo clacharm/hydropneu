@@ -407,16 +407,7 @@ fn pipe_bubble(
         return;
     };
     let bar = run.pressure(&doc.circuit, &conn.a);
-    // Débit entrant dans le composant `a` : la conduite coule de b vers a.
-    let q_into_a = run.engine.flow_lpm(&doc.circuit, &conn.a).unwrap_or(0.0);
-    let tag = |r: &PortRef| doc.circuit.component(r.component).map_or("?", |c| c.tag.as_str());
-    let direction = if q_into_a.abs() < 0.005 {
-        String::new()
-    } else if q_into_a > 0.0 {
-        format!("  {} → {}", tag(&conn.b), tag(&conn.a))
-    } else {
-        format!("  {} → {}", tag(&conn.a), tag(&conn.b))
-    };
+    let flow_text = run.pipe_flow_text(&doc.circuit, index);
     let class = PressureClass::of(bar, color_scale_bar(&doc.circuit));
     egui::Area::new(egui::Id::new("hp_bulle_conduite"))
         .order(egui::Order::Tooltip)
@@ -441,9 +432,7 @@ fn pipe_bubble(
                             );
                             ui.end_row();
                             ui.label(egui::RichText::new("Débit").color(pal.text_dim));
-                            ui.label(
-                                egui::RichText::new(format!("{} L/min{direction}", fr(q_into_a.abs(), 2))).monospace(),
-                            );
+                            ui.label(egui::RichText::new(flow_text).monospace());
                             ui.end_row();
                         });
                     ui.label(egui::RichText::new(class.label()).size(11.5).color(pal.text_dim));

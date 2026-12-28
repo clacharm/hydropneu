@@ -773,12 +773,10 @@ fn pipe_properties(ui: &mut Ui, pal: &Palette, doc: &Document, index: usize) -> 
                             .color(pal.accent),
                     );
                     ui.end_row();
-                }
-                // Débit sortant de l'extrémité « De » vers la conduite.
-                if let Some(q) = run.engine.flow_lpm(&doc.circuit, &conn.a) {
+                    // Une conduite sous pression, pas un arbre ni un fil.
                     ui.label(dim(pal, "Débit"));
                     ui.label(
-                        RichText::new(format!("{} L/min", crate::simulation::fr(-q, 2)))
+                        RichText::new(run.pipe_flow_text(&doc.circuit, index))
                             .monospace()
                             .color(pal.accent),
                     );

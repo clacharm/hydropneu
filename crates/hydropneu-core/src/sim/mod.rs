@@ -1278,6 +1278,47 @@ impl Simulation {
         Some(if on_air { q / RHO_ANR } else { q } * 60_000.0)
     }
 
+    /// Débit dans la conduite `index`, compté de `a` vers `b` (L/min ; en
+    /// pneumatique, L/min normaux ANR). Un raccord en T n'a pas de débit
+    /// propre : il se lit à l'autre bout, ou par le bilan des autres
+    /// conduites du T. `None` si rien ne le fixe (deux T reliés par deux
+    /// conduites).
+    pub fn pipe_flow_lpm(&self, circuit: &Circuit, index: usize) -> Option<f64> {
+        let conn = circuit.connections.get(index)?;
+        let known = |port| self.flow_lpm(circuit, port);
+        known(&conn.a)
+            .map(|q| -q)
+            .or_else(|| known(&conn.b))
+            .or_else(|| self.tee_outflow(circuit, &conn.a, index, &mut Vec::new()))
+            .or_else(|| self.tee_outflow(circuit, &conn.b, index, &mut Vec::new()).map(|q| -q))
+    }
+
+    /// Débit que le T de l'orifice `port` envoie dans la conduite `pipe` : ce
+    /// qui lui arrive par ses autres conduites. `seen` : T déjà traversés.
+    fn tee_outflow(&self, circuit: &Circuit, port: &PortRef, pipe: usize, seen: &mut Vec<ComponentId>) -> Option<f64> {
+        let tee = port.component;
+        if circuit.component(tee)?.kind() != ComponentKind::Tee || seen.contains(&tee) {
+            return None;
+        }
+        seen.push(tee);
+        let mut sum = 0.0;
+        for (k, conn) in circuit.connections.iter().enumerate() {
+            let far = match (conn.a.component == tee, conn.b.component == tee) {
+                (true, false) => &conn.b,
+                (false, true) => &conn.a,
+                _ => continue,
+            };
+            if k == pipe {
+                continue;
+            }
+            sum += match self.flow_lpm(circuit, far) {
+                Some(q) => -q,
+                None => self.tee_outflow(circuit, far, k, seen)?,
+            };
+        }
+        Some(sum)
+    }
+
     /// Vrai si l'orifice est sur un nœud d'air.
     pub fn is_air(&self, circuit: &Circuit, port: &PortRef) -> bool {
         let Some(c) = circuit.component(port.component) else {

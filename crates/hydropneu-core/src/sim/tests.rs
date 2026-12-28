@@ -657,3 +657,106 @@ fn a_strong_spring_never_pulls_below_vacuum() {
     }
     assert!((-1.0..-0.9).contains(&worst.0), "{:.3} bar : {}", worst.0, worst.1);
 }
+
+/// Conduite entre deux composants.
+fn pipe(c: &Circuit, from: ComponentId, to: ComponentId) -> usize {
+    let ends = (from, to);
+    c.connections
+        .iter()
+        .position(|x| (x.a.component, x.b.component) == ends || (x.b.component, x.a.component) == ends)
+        .unwrap()
+}
+
+/// Le débit se lit tout le long du chemin de l'huile, même dans une conduite
+/// tracée depuis le T : vers le distributeur ouvert, ou vers le limiteur
+/// quand le distributeur est bloqué.
+#[test]
+fn the_flow_is_read_on_each_side_of_a_tee() {
+    let mut c = montage1();
+    let [pump, tee, relief, valve] = [K::FixedPump, K::Tee, K::ReliefValve, K::Valve43].map(|k| find(&c, k));
+    for (position, to_valve, to_relief) in [(ValvePosition::Left, 6.9, 0.0), (ValvePosition::Center, 0.0, 6.9)] {
+        set_valve(&mut c, position);
+        let mut sim = Simulation::new(&c);
+        sim.advance(&c, 1.0).unwrap();
+        for (from, to, expected) in [(pump, tee, 6.9), (tee, valve, to_valve), (tee, relief, to_relief)] {
+            let k = pipe(&c, from, to);
+            let sign = if c.connections[k].a.component == from {
+                1.0
+            } else {
+                -1.0
+            };
+            let q = sign * sim.pipe_flow_lpm(&c, k).unwrap();
+            assert!((q - expected).abs() < 0.05, "{position:?} : {q} au lieu de {expected}");
+        }
+    }
+}
+
+/// Entre deux T, le débit vient du bilan des autres conduites ; deux T reliés
+/// par deux conduites ne le fixent pas.
+#[test]
+fn the_flow_between_two_tees_comes_from_the_balance() {
+    let mut c = montage1();
+    let (first, valve) = (find(&c, K::Tee), find(&c, K::Valve43));
+    set_valve(&mut c, ValvePosition::Left);
+    let k = pipe(&c, first, valve);
+    let second = c.insert_tee(k, crate::GridPos::new(18, 6), vec![], vec![]).unwrap();
+    let flow = |c: &Circuit| {
+        let mut sim = Simulation::new(c);
+        sim.advance(c, 1.0).unwrap();
+        let k = pipe(c, first, second);
+        let sign = if c.connections[k].a.component == first {
+            1.0
+        } else {
+            -1.0
+        };
+        sim.pipe_flow_lpm(c, k).map(|q| sign * q)
+    };
+    let q = flow(&c).unwrap();
+    assert!((q - 6.9).abs() < 0.05, "{q}");
+
+    let relief = pipe(&c, first, find(&c, K::ReliefValve));
+    c.connections.remove(relief);
+    c.connect(PortRef::new(first, "3"), PortRef::new(second, "3"), vec![])
+        .unwrap();
+    assert_eq!(flow(&c), None);
+}
+
+/// Dans chaque exemple, toute conduite de fluide a un débit.
+#[test]
+fn every_pipe_of_the_examples_has_a_flow() {
+    use crate::examples as ex;
+    let all: [fn() -> Circuit; 19] = [
+        ex::montage1,
+        ex::hydraulique2,
+        ex::hydraulique3,
+        ex::hydraulique4,
+        ex::hydraulique5,
+        ex::pneumatique1,
+        ex::pneumatique2,
+        ex::pneumatique3,
+        ex::pneumatique4,
+        ex::pneumatique5,
+        ex::pneumatique6,
+        ex::electropneumatique1,
+        ex::electropneumatique2,
+        ex::electropneumatique3,
+        ex::electropneumatique4,
+        ex::electrohydraulique1,
+        ex::electrohydraulique2,
+        ex::electrohydraulique3,
+        ex::electrohydraulique4,
+    ];
+    for example in all {
+        let c = example();
+        let name = &c.name;
+        let mut sim = Simulation::new(&c);
+        sim.advance(&c, 0.2).unwrap();
+        for (k, conn) in c.connections.iter().enumerate() {
+            let kind = c.component(conn.a.component).unwrap().kind();
+            if kind.port(&conn.a.port).unwrap().domain.is_fluid() {
+                let q = sim.pipe_flow_lpm(&c, k);
+                assert!(q.is_some_and(f64::is_finite), "{name}, conduite {k} : {q:?}");
+            }
+        }
+    }
+}
