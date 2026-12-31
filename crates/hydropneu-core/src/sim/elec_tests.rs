@@ -627,3 +627,97 @@ fn a_longer_delay_does_not_release_a_switched_relay() {
     assert_eq!(b.until_switch(&mut sim, 0.01, 1.0), None);
     assert_eq!(sim.timer_remaining_s(b.timer), None);
 }
+
+/// Au repos, durée en cours : S1 ferme K1, dont un contact alimenterait KT1 si
+/// K2, appelé par K1, n'ouvrait pas la branche au même instant. KT1 n'est pas
+/// remis sous tension, la durée continue.
+#[test]
+fn a_fleeting_supply_does_not_restart_an_off_delay() {
+    let mut c = Circuit::new("alimentation fugitive");
+    let at = |x| crate::circuit::GridPos::new(x, 0);
+    let g0 = c.add(Params::PowerSupply, at(0));
+    let [s1, s2] = [10, 15].map(|x| c.add(K::ManualSwitch.default_params(), at(x)));
+    let [k1, k2] = [20, 30].map(|x| c.add(Params::RelayCoil, at(x)));
+    let mode = TimerMode::OffDelay;
+    let timer = c.add(Params::TimerCoil { mode, delay_s: 2.0 }, at(40));
+    let mut contact = |relay, normally_open| {
+        let relay = Some(relay);
+        c.add(Params::RelayContact { relay, normally_open }, at(50))
+    };
+    let (to_k2, to_timer, k2_nc) = (contact(k1, true), contact(k1, true), contact(k2, false));
+    let out = contact(timer, true);
+    let port = |id, p: &str| PortRef::new(id, p);
+    for (a, b) in [
+        (port(g0, "+"), port(s1, "1")),
+        (port(s1, "2"), port(k1, "A1")),
+        (port(g0, "+"), port(s2, "1")),
+        (port(s2, "2"), port(timer, "A1")),
+        (port(g0, "+"), port(to_k2, "1")),
+        (port(to_k2, "2"), port(k2, "A1")),
+        (port(g0, "+"), port(to_timer, "1")),
+        (port(to_timer, "2"), port(k2_nc, "1")),
+        (port(k2_nc, "2"), port(timer, "A1")),
+        (port(k1, "A2"), port(g0, "0V")),
+        (port(k2, "A2"), port(g0, "0V")),
+        (port(timer, "A2"), port(g0, "0V")),
+    ] {
+        c.connect(a, b, vec![]).unwrap();
+    }
+    let mut sim = Simulation::new(&c);
+    press(&mut c, s2, true);
+    run(&mut sim, &mut c, 0.5);
+    press(&mut c, s2, false);
+    run(&mut sim, &mut c, 1.5);
+    press(&mut c, s1, true);
+    run(&mut sim, &mut c, 0.1);
+    assert!(sim.energized(k1) && sim.energized(k2) && !sim.energized(timer));
+    let left = sim.timer_remaining_s(timer).unwrap();
+    assert!((left - 0.4).abs() < 1e-6, "reste {left} s");
+    assert!(sim.contact_closed(out));
+    run(&mut sim, &mut c, 0.5);
+    assert!(!sim.contact_closed(out));
+    // Durée écoulée : la même manœuvre ne rebascule rien.
+    press(&mut c, s1, false);
+    run(&mut sim, &mut c, 0.1);
+    press(&mut c, s1, true);
+    for _ in 0..50 {
+        run(&mut sim, &mut c, 0.001);
+        assert!(!sim.contact_closed(out));
+        assert_eq!(sim.timer_remaining_s(timer), None);
+    }
+}
+
+/// Sens changé en marche : les contacts suivent la bobine, et un relais déjà
+/// basculé, bobine alimentée, ne retombe pas.
+#[test]
+fn the_mode_can_change_while_running() {
+    let set = |b: &mut TimerBench, wanted| {
+        if let Params::TimerCoil { mode, .. } = &mut b.c.component_mut(b.timer).unwrap().params {
+            *mode = wanted;
+        }
+    };
+    // Bobine alimentée, contacts basculés : rien ne bouge, dans les deux sens.
+    let mut b = timer_bench(TimerMode::OffDelay);
+    let mut sim = Simulation::new(&b.c);
+    b.press(true);
+    run(&mut sim, &mut b.c, 0.5);
+    for mode in [TimerMode::OnDelay, TimerMode::OffDelay] {
+        set(&mut b, mode);
+        assert_eq!(b.until_switch(&mut sim, 0.01, 1.0), None, "{mode:?}");
+        assert_eq!(sim.timer_remaining_s(b.timer), None);
+    }
+    // Retour au repos en cours, puis « au travail » : retour aussitôt.
+    b.press(false);
+    run(&mut sim, &mut b.c, 0.5);
+    assert!(sim.contact_closed(b.no));
+    set(&mut b, TimerMode::OnDelay);
+    assert!(b.until_switch(&mut sim, 0.01, 1.0).unwrap() < 1e-6);
+    assert_eq!(sim.timer_remaining_s(b.timer), None);
+    // Attente au travail, puis « au repos » : bascule aussitôt.
+    b.press(true);
+    run(&mut sim, &mut b.c, 0.5);
+    assert!(!sim.contact_closed(b.no));
+    set(&mut b, TimerMode::OffDelay);
+    assert!(b.until_switch(&mut sim, 0.01, 1.0).unwrap() < 1e-6);
+    assert_eq!(sim.timer_remaining_s(b.timer), None);
+}
