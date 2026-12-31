@@ -126,23 +126,19 @@ pub(super) struct State {
 const TIMER_EPSILON: f64 = 1.0e-9;
 
 /// Contacts d'un relais temporisé basculés ou non à l'instant `now`. `start` :
-/// départ de la temporisation, effacé dès que la bobine change d'état.
+/// départ de la temporisation en cours, effacé dès que la bobine change d'état
+/// ou que la durée est écoulée.
 fn timer_output(mode: TimerMode, delay_s: f64, on: bool, was_out: bool, start: &mut Option<f64>, now: f64) -> bool {
-    let mut elapsed = || now - *start.get_or_insert(now) >= delay_s - TIMER_EPSILON;
-    match (mode, on) {
-        (TimerMode::OnDelay, true) => elapsed(),
-        (TimerMode::OffDelay, false) if was_out => {
-            let out = !elapsed();
-            if !out {
-                *start = None;
-            }
-            out
-        }
-        (_, on) => {
-            *start = None;
-            on && mode == TimerMode::OffDelay
-        }
+    // La bobine demande l'état que les contacts n'ont pas encore.
+    let waiting = match mode {
+        TimerMode::OnDelay => on && !was_out,
+        TimerMode::OffDelay => !on && was_out,
+    };
+    if waiting && now - *start.get_or_insert(now) < delay_s - TIMER_EPSILON {
+        return was_out;
     }
+    *start = None;
+    on
 }
 
 /// Contact fermé ou non, d'après les relais et les capteurs actuels.
@@ -168,7 +164,9 @@ fn contact_closed(
 
 /// Résout la logique des contacts ; `previous` donne l'état des relais au
 /// pas précédent (mémoire d'un auto-maintien, temporisations), `now` le temps
-/// simulé (s).
+/// simulé (s). Les temporisations ne regardent que des états où les relais
+/// ordinaires sont stables : une bobine reprise par un autre contact au même
+/// instant n'est pas coupée.
 pub(super) fn solve(
     wiring: &Wiring,
     parts: &[(ComponentId, &Params)],
@@ -178,8 +176,9 @@ pub(super) fn solve(
 ) -> State {
     let mut relays = previous.relays.clone();
     let mut timers = previous.timers.clone();
+    let is_timer = |p: &Params| matches!(p, Params::TimerCoil { .. });
     let mut state = State::default();
-    for _ in 0..MAX_PASSES {
+    for pass in 1..=MAX_PASSES {
         let mut parent: Vec<usize> = (0..wiring.count).collect();
         let mut closed = HashSet::new();
         for &(id, params) in parts {
@@ -220,21 +219,35 @@ pub(super) fn solve(
                 }
             }
         }
-        let mut next = HashSet::new();
-        for &(id, params) in parts {
-            let on = energized.contains(&id);
-            let out = match *params {
-                Params::RelayCoil => on,
-                Params::TimerCoil { mode, delay_s } => {
-                    let mut start = timers.remove(&id);
-                    let out = timer_output(mode, delay_s, on, relays.contains(&id), &mut start, now);
-                    timers.extend(start.map(|s| (id, s)));
-                    out
+        let mut next: HashSet<ComponentId> = parts
+            .iter()
+            .filter(|(id, p)| match p {
+                Params::RelayCoil => energized.contains(id),
+                p => is_timer(p) && relays.contains(id),
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        // Relais ordinaires stables (ou qui battent sans fin) : au tour des
+        // temporisations.
+        if next == relays || pass == MAX_PASSES {
+            for &(id, params) in parts {
+                let Params::TimerCoil { mode, delay_s } = *params else {
+                    continue;
+                };
+                let mut start = timers.remove(&id);
+                if timer_output(
+                    mode,
+                    delay_s,
+                    energized.contains(&id),
+                    relays.contains(&id),
+                    &mut start,
+                    now,
+                ) {
+                    next.insert(id);
+                } else {
+                    next.remove(&id);
                 }
-                _ => false,
-            };
-            if out {
-                next.insert(id);
+                timers.extend(start.map(|s| (id, s)));
             }
         }
         let potential = (0..wiring.count)

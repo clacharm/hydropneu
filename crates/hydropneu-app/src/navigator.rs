@@ -371,7 +371,7 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             None => "Aucun arbre mesuré : le choisir ci-dessous".to_owned(),
         }],
         Params::TimerCoil { mode, delay_s } => {
-            let delay = fr(delay_s, 1);
+            let delay = hydropneu_symbols::delay_text(delay_s);
             vec![match mode {
                 TimerMode::OnDelay => format!(
                     "Ses contacts basculent {delay} s après la mise sous tension, et reviennent aussitôt à la coupure"
@@ -611,10 +611,12 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                 .show(ui, |ui| {
                     for f in fields {
                         ui.label(f.label);
-                        // Une charge va de quelques newtons à des tonnes.
-                        let speed = match is_load {
-                            true => (0.01 * f.value.abs()).max(1.0),
-                            false => (f.max - f.min) / 2000.0,
+                        // Une charge va de quelques newtons à des tonnes, une
+                        // durée du dixième de seconde à l'heure.
+                        let speed = match (is_load, f.unit) {
+                            (true, _) => (0.01 * f.value.abs()).max(1.0),
+                            (_, "s") => (0.01 * f.value.abs()).max(0.05),
+                            _ => (f.max - f.min) / 2000.0,
                         };
                         let r = ui.add(
                             egui::DragValue::new(f.value)

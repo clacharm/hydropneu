@@ -553,3 +553,77 @@ fn a_clamp_holds_its_part_then_goes_back() {
     assert!(rod_mm(&sim, &c) < 2.0 && !sim.energized(y1) && !sim.energized(y2));
     assert!(!sim.energized(timer));
 }
+
+/// Bobine KT1 passée de K1 à K2 au même instant : elle reste sous tension, la
+/// durée continue et des contacts déjà basculés ne bougent pas.
+#[test]
+fn a_transfer_between_relays_does_not_reset_the_delay() {
+    for mode in TimerMode::ALL {
+        let mut c = Circuit::new("transfert");
+        let at = |x| crate::circuit::GridPos::new(x, 0);
+        let g0 = c.add(Params::PowerSupply, at(0));
+        let s1 = c.add(K::ManualSwitch.default_params(), at(10));
+        let [k1, k2] = [20, 30].map(|x| c.add(Params::RelayCoil, at(x)));
+        let timer = c.add(Params::TimerCoil { mode, delay_s: 2.0 }, at(40));
+        let mut contact = |relay, normally_open| {
+            let relay = Some(relay);
+            c.add(Params::RelayContact { relay, normally_open }, at(50))
+        };
+        let (k1_no, k1_nc, k2_no) = (contact(k1, true), contact(k1, false), contact(k2, true));
+        let out = contact(timer, mode == TimerMode::OffDelay);
+        let plus = PortRef::new(g0, "+");
+        let zero = PortRef::new(g0, "0V");
+        let port = |id, p: &str| PortRef::new(id, p);
+        for (a, b) in [
+            (plus.clone(), port(s1, "1")),
+            (port(s1, "2"), port(k1, "A1")),
+            (plus.clone(), port(k1_nc, "1")),
+            (port(k1_nc, "2"), port(k2, "A1")),
+            (plus.clone(), port(k1_no, "1")),
+            (plus, port(k2_no, "1")),
+            (port(k1_no, "2"), port(timer, "A1")),
+            (port(k2_no, "2"), port(timer, "A1")),
+            (port(k1, "A2"), zero.clone()),
+            (port(k2, "A2"), zero.clone()),
+            (port(timer, "A2"), zero),
+        ] {
+            c.connect(a, b, vec![]).unwrap();
+        }
+        press(&mut c, s1, true);
+        let mut sim = Simulation::new(&c);
+        run(&mut sim, &mut c, 1.5);
+        press(&mut c, s1, false);
+        run(&mut sim, &mut c, 0.1);
+        assert!(sim.energized(k2) && !sim.energized(k1) && sim.energized(timer));
+        let left = sim.timer_remaining_s(timer);
+        match mode {
+            TimerMode::OnDelay => assert!((left.unwrap() - 0.4).abs() < 1e-6, "reste {left:?}"),
+            TimerMode::OffDelay => assert_eq!(left, None),
+        }
+        run(&mut sim, &mut c, 0.5);
+        let before = sim.contact_closed(out);
+        for down in [true, false] {
+            press(&mut c, s1, down);
+            for _ in 0..50 {
+                run(&mut sim, &mut c, 0.001);
+                assert_eq!(sim.contact_closed(out), before, "{mode:?}");
+                assert_eq!(sim.timer_remaining_s(timer), None, "{mode:?}");
+            }
+        }
+    }
+}
+
+/// Allonger la durée en marche ne fait pas retomber un relais déjà basculé.
+#[test]
+fn a_longer_delay_does_not_release_a_switched_relay() {
+    let mut b = timer_bench(TimerMode::OnDelay);
+    let mut sim = Simulation::new(&b.c);
+    b.press(true);
+    run(&mut sim, &mut b.c, 2.5);
+    assert!(sim.contact_closed(b.no));
+    if let Params::TimerCoil { delay_s, .. } = &mut b.c.component_mut(b.timer).unwrap().params {
+        *delay_s = 10.0;
+    }
+    assert_eq!(b.until_switch(&mut sim, 0.01, 1.0), None);
+    assert_eq!(sim.timer_remaining_s(b.timer), None);
+}

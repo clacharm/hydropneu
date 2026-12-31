@@ -463,16 +463,23 @@ pub fn shown_tag(circuit: &Circuit, c: &Component) -> String {
         }
         // Durée réglée à côté du repère : « KT1 · 3 s ».
         Params::TimerCoil { delay_s, .. } => {
-            let s = format!("{delay_s:.2}");
-            let s = s.trim_end_matches('0').trim_end_matches('.').replace('.', ",");
-            format!("{} · {s} s", c.tag)
+            format!("{} · {} s", c.tag, delay_text(delay_s))
         }
         _ => c.tag.clone(),
     }
 }
 
+/// Durée en secondes, au centième, sans zéro inutile : « 3 », « 0,25 ».
+pub fn delay_text(delay_s: f64) -> String {
+    let s = format!("{delay_s:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').replace('.', ",")
+}
+
+/// Bord gauche du dessin d'un contact temporisé, au-delà de son cadre.
+pub const DELAY_MARK_X: f32 = -3.4;
+
 /// Temporisation d'un contact : celle du relais qu'il désigne.
-fn contact_timer(circuit: &Circuit, c: &Component) -> Option<TimerMode> {
+pub fn contact_timer(circuit: &Circuit, c: &Component) -> Option<TimerMode> {
     let Params::RelayContact { relay: Some(k), .. } = c.params else {
         return None;
     };

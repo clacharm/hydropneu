@@ -67,6 +67,10 @@ fn shown_bounds(doc: &Document, c: &Component, tf: &Transform) -> Rect {
     if c.kind() == ComponentKind::Load {
         return rest.translate(load_offset(doc, c) * tf.scale);
     }
+    if sym::contact_timer(&doc.circuit, c).is_some() {
+        let edge = tf.to_screen(sym::to_world(c, [sym::DELAY_MARK_X, 0.0]));
+        return rest.union(Rect::from_center_size(edge, Vec2::ZERO));
+    }
     let shift = doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0);
     if shift == 0.0 {
         return rest;
@@ -1100,6 +1104,26 @@ mod tests {
         let tf = Transform::of(rect, &view);
         let w = tf.to_world(tf.to_screen([3.5, -2.0]));
         assert!((w[0] - 3.5).abs() < 1e-4 && (w[1] + 2.0).abs() < 1e-4);
+    }
+
+    /// La marque de temporisation, à gauche de la lame, fait partie du contact.
+    #[test]
+    fn a_click_on_the_delay_mark_selects_the_contact() {
+        let mut c = Circuit::new("temporisé");
+        let timer = c.add(ComponentKind::TimerCoil.default_params(), GridPos::new(0, 0));
+        let relay = c.add(Params::RelayCoil, GridPos::new(20, 0));
+        for (k, wanted) in [(timer, true), (relay, false)] {
+            let params = Params::RelayContact {
+                relay: Some(k),
+                normally_open: true,
+            };
+            let id = c.add(params, GridPos::new(40, 20));
+            let doc = Document::new(c.clone());
+            let tf = Transform::of(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)), &doc.view);
+            let at = tf.to_screen(sym::to_world(c.component(id).unwrap(), [-3.1, 0.0]));
+            assert_eq!(hit(&doc, &tf, at) == Some(id), wanted);
+            c.remove(id);
+        }
     }
 
     #[test]
