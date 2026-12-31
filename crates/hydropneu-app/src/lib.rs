@@ -2043,9 +2043,11 @@ mod tests {
         let mut c = examples::Example::Electrohydraulique5.build();
         let timer = c.components.iter().find(|x| x.kind() == ComponentKind::TimerCoil);
         let timer = timer.unwrap().id;
-        // Pressostat fermé au repos : KT1 est alimenté dès le départ.
+        // Pressostat et S2 fermés au repos : KT1 est alimenté dès le départ.
         for x in &mut c.components {
-            if let Params::PressureSwitch { normally_open, .. } = &mut x.params {
+            if let Params::PressureSwitch { normally_open, .. } | Params::ManualSwitch { normally_open, .. } =
+                &mut x.params
+            {
                 *normally_open = false;
             }
         }
