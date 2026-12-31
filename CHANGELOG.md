@@ -6,6 +6,7 @@ Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le
 
 ### Ajouté
 
+- 31/12/2026 : espaces de travail Électrohydraulique et Électropneumatique (composants électriques sous la main, distributeurs posés avec des électroaimants, exemples ouverts dans leur espace) ; message clair pour un fichier dont l'espace de travail est inconnu.
 - 26/12/2026 : zoom sur le schéma ; trois exemples d'électrohydraulique ; légende des pressions repliable.
 - 25/12/2026 : charge au bout de la tige d'un vérin ; onglet Électricité ; ruban repliable ; rendement du moteur électrique.
 - 17/12/2026 : pneumatique (catalogue, symboles, calcul selon ISO 6358, pilotage, galets, exemples).
@@ -18,6 +19,7 @@ Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le
 
 ### Modifié
 
+- 31/12/2026 : le menu des espaces de travail montre leurs icônes ; la recherche ignore les traits d'union.
 - 26/12/2026 : légende en pressions relatives.
 - 25/12/2026 : liaisons de chaque énergie distinctes à l'arrêt ; étiquette du moteur placée hors de la légende.
 - 16/12/2026 : mesures relevées toutes les millisecondes ; butées de vérin raidies.

@@ -426,8 +426,8 @@ peuvent d'ailleurs croiser.
 - **Ruban** à onglets (Schéma, Simulation, Mesures, Insérer, Vue), grosses
   icônes avec libellé, regroupées (Sources, Distribution, Régulation,
   Actionneurs, Conditionnement, Mesure) avec menu déroulant par groupe.
-- **Espace de travail** à gauche (Hydraulique, Pneumatique, plus tard
-  Électro-hydraulique), qui change le contenu du ruban, comme « Conception »
+- **Espace de travail** à gauche (Hydraulique, Pneumatique,
+  Électrohydraulique, Électropneumatique), qui change le contenu du ruban, comme « Conception »
   dans SolidCraft.
 - **Recherche de commandes** (raccourci `S` ou Ctrl-K) : taper « régulateur »
   pose le composant.
@@ -803,3 +803,6 @@ Réglé le 16/12/2026 :
    K1 marche, K2 sens, arrêt en pleine course), 3 (presse : pièce à 60 mm,
    retour à 80 bar, 62 kN relevés) et 4 (2/2 de mise à la bâche : 0,3 bar
    à la pompe au repos, 100 bar en butée ; K1 et K2 se verrouillent).
+   Espaces de travail Électrohydraulique et Électropneumatique ajoutés le
+   31/12/2026 : le fluide (`Workspace::fluid`) y est séparé de la commande
+   électrique (`Workspace::is_electrical`).

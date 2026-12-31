@@ -5,7 +5,7 @@ use hydropneu_core::{ComponentKind, Family, WorkFluid, Workspace};
 use hydropneu_ui::widgets::{card, group_label, ribbon_button, ribbon_tab, vertical_rule};
 use hydropneu_ui::Palette;
 
-use crate::canvas::paint_symbol_icon;
+use crate::canvas::{paint_params_icon, paint_symbol_icon};
 use crate::simulation::{self, Status};
 use crate::Action;
 
@@ -279,15 +279,16 @@ pub fn workspace_icon(painter: &Painter, rect: Rect, workspace: Workspace, pal: 
 }
 
 /// Ligne de menu : icône du symbole et nom complet.
-fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind) -> egui::Response {
-    menu_item(ui, pal, kind.label(), 260.0, false, |painter, rect| {
-        paint_symbol_icon(painter, rect, kind, pal);
+fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind, workspace: Workspace) -> egui::Response {
+    let width = ui.available_width().max(260.0);
+    menu_item(ui, pal, kind.label(), width, false, |painter, rect| {
+        paint_params_icon(painter, rect, &kind.default_params().placed_in(workspace), pal);
     })
 }
 
 /// Ligne de menu d'un espace de travail ; celui du montage est marqué.
 pub fn workspace_menu_item(ui: &mut Ui, pal: &Palette, workspace: Workspace, current: bool) -> egui::Response {
-    menu_item(ui, pal, workspace.label(), 210.0, current, |painter, rect| {
+    menu_item(ui, pal, workspace.label(), 200.0, current, |painter, rect| {
         workspace_icon(painter, rect, workspace, pal);
     })
 }
@@ -296,12 +297,11 @@ fn menu_item(
     ui: &mut Ui,
     pal: &Palette,
     label: &str,
-    min_width: f32,
+    width: f32,
     current: bool,
     icon: impl FnOnce(&Painter, Rect),
 ) -> egui::Response {
     let height = 30.0;
-    let width = ui.available_width().max(min_width);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         if resp.hovered() || current {
@@ -355,7 +355,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool,
             for kind in kinds.iter().filter(|k| shown(**k)) {
                 let p = *pal;
                 let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
-                    paint_symbol_icon(painter, rect, *kind, &p);
+                    paint_params_icon(painter, rect, &kind.default_params().placed_in(workspace), &p);
                 });
                 if resp.on_hover_text(format!("Insérer : {}", kind.label())).clicked() {
                     *action = Some(Action::Insert(*kind));
@@ -364,7 +364,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool,
         };
         let menu = kinds.iter().any(|k| !shown(*k)).then_some(|ui: &mut Ui| {
             for kind in &kinds {
-                if component_menu_item(ui, pal, *kind).clicked() {
+                if component_menu_item(ui, pal, *kind, workspace).clicked() {
                     chosen = Some(*kind);
                     ui.close();
                 }
