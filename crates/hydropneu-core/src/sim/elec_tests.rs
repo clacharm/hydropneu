@@ -1033,3 +1033,211 @@ fn a_long_relay_chain_is_not_taken_for_a_chatter() {
         assert!(sim.energized(last));
     }
 }
+
+impl Net {
+    /// Contacts `(relais, NO)` en série entre le + et la bobine `to`.
+    fn series(&mut self, contacts: &[(ComponentId, bool)], to: ComponentId) {
+        let (mut from, mut port) = (self.g0, "+");
+        for &(relay, normally_open) in contacts {
+            let relay = Some(relay);
+            let k = self.add(Params::RelayContact { relay, normally_open });
+            self.wire(from, port, k, "1");
+            (from, port) = (k, "2");
+        }
+        self.wire(from, port, to, "A1");
+    }
+}
+
+/// KT1 (au travail) coupé appelle K5, qui se maintient et le réalimente : la
+/// coupure est réelle, la durée est recomptée en entier.
+#[test]
+fn a_timer_supplied_again_by_its_own_latched_relay_counts_again() {
+    let mut n = Net::new();
+    let [k1, k2, k5] = [(); 3].map(|()| n.coil(Params::RelayCoil));
+    let timer = n.timer(TimerMode::OnDelay, 1.0);
+    let s1 = n.button(&[k1]);
+    let s2 = n.button(&[k2]);
+    n.series(&[(k1, true)], timer);
+    n.series(&[(k5, true)], timer);
+    n.series(&[(k2, true), (timer, false)], k5);
+    n.series(&[(k5, true)], k5);
+    let lamp = n.coil(Params::Lamp);
+    let out = n.feed(timer, true, lamp);
+    let mut c = n.c;
+    press(&mut c, s1, true);
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 1.5);
+    press(&mut c, s2, true);
+    run(&mut sim, &mut c, 0.1);
+    assert!(sim.contact_closed(out) && !sim.energized(k5));
+    press(&mut c, s1, false);
+    run(&mut sim, &mut c, 0.25);
+    assert!(sim.energized(k5) && sim.energized(timer) && !sim.contact_closed(out));
+    let left = sim.timer_remaining_s(timer).unwrap();
+    assert!((left - 0.75).abs() < 1e-6, "reste {left} s");
+}
+
+/// Course connue, choix du modèle : K1 et KT1 changent ensemble, K1 agit le
+/// premier. K2, commandé par K1 et le contact que KT1 va ouvrir, se maintient.
+#[test]
+fn an_ordinary_relay_wins_the_race_against_a_timer() {
+    for mode in TimerMode::ALL {
+        // Au repos à l'appui, au travail (déjà basculé) au relâché.
+        let down = mode == TimerMode::OffDelay;
+        let mut n = Net::new();
+        let [k1, k2] = [(); 2].map(|()| n.coil(Params::RelayCoil));
+        let timer = n.timer(mode, 0.5);
+        let s1 = n.button(&[k1, timer]);
+        n.series(&[(k1, down), (timer, !down)], k2);
+        n.series(&[(k2, true)], k2);
+        let mut c = n.c;
+        press(&mut c, s1, !down);
+        let mut sim = Simulation::new(&c);
+        run(&mut sim, &mut c, 0.4);
+        if !down {
+            // K2 serait appelé dès l'échéance si K1 n'était pas alimenté.
+            run(&mut sim, &mut c, 0.4);
+        }
+        // Au repos, S1 relâché : KT1 n'a jamais basculé.
+        assert!(!sim.energized(k2), "{mode:?}");
+        press(&mut c, s1, down);
+        run(&mut sim, &mut c, 0.01);
+        assert!(sim.energized(k2), "{mode:?}");
+    }
+}
+
+/// Tirage reproductible (xorshift, graine fixe).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 33) as usize % n
+    }
+}
+
+/// Montage au hasard : deux relais commandés par des boutons, puis des relais
+/// ordinaires ou temporisés, alimentés par une ou deux branches de contacts.
+/// `ordered` : un relais ne dépend que des précédents ou de son propre
+/// auto-maintien, aucun ne peut battre.
+fn random_net(dice: &mut Dice, ordered: bool) -> (Circuit, [ComponentId; 2]) {
+    let mut n = Net::new();
+    let inputs = [(); 2].map(|()| n.coil(Params::RelayCoil));
+    let buttons = inputs.map(|k| n.button(&[k]));
+    let mut coils = inputs.to_vec();
+    for _ in 0..3 + dice.below(5) {
+        // Durées sans rapport simple entre elles ni avec les appuis.
+        let delay_s = 0.103_7 + dice.below(400) as f64 * 0.001_013;
+        coils.push(match dice.below(4) {
+            0 => n.timer(TimerMode::OnDelay, delay_s),
+            1 => n.timer(TimerMode::OffDelay, delay_s),
+            _ => n.coil(Params::RelayCoil),
+        });
+    }
+    for i in 2..coils.len() {
+        let known = if ordered { i } else { coils.len() };
+        for _ in 0..1 + dice.below(2) {
+            let branch: Vec<_> = (0..1 + dice.below(2))
+                .map(|_| (coils[dice.below(known)], dice.below(2) == 0))
+                .collect();
+            n.series(&branch, coils[i]);
+        }
+        let ordinary = n.c.component(coils[i]).unwrap().params == Params::RelayCoil;
+        if ordered && ordinary && dice.below(3) == 0 {
+            n.series(&[(coils[i], true), (coils[dice.below(i)], true)], coils[i]);
+        }
+    }
+    // Rien d'hydraulique : de grands pas suffisent.
+    n.c.settings.max_step_ms = 25.0;
+    (n.c, buttons)
+}
+
+/// L'état rendu correspond à lui-même : contacts d'après les relais, bobines
+/// d'après les potentiels, relais d'après leurs bobines si aucun ne bat.
+fn check_state(sim: &Simulation, c: &Circuit, strict: bool, what: &str) {
+    let on = |id, p: &str| sim.potential(c, &PortRef::new(id, p));
+    for x in &c.components {
+        match x.params {
+            Params::RelayContact { relay, normally_open } => {
+                let closed = sim.elec.relays.contains(&relay.unwrap()) == normally_open;
+                assert_eq!(sim.contact_closed(x.id), closed, "{what} : contact {:?}", x.id);
+                if closed {
+                    assert_eq!(on(x.id, "1"), on(x.id, "2"), "{what} : contact {:?}", x.id);
+                }
+            }
+            Params::RelayCoil | Params::TimerCoil { .. } => {
+                let supplied = on(x.id, "A1") == Some(Potential::Plus);
+                assert_eq!(sim.energized(x.id), supplied, "{what} : bobine {:?}", x.id);
+                let out = sim.elec.relays.contains(&x.id);
+                let waiting = sim.timer_remaining_s(x.id).is_some();
+                if strict {
+                    assert_eq!(out != supplied, waiting, "{what} : relais {:?}", x.id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Petits montages tirés au sort : le calcul se termine, l'état rendu est
+/// cohérent, le refaire au même instant ne change rien, et rien ne dépend du
+/// pas de temps demandé.
+#[test]
+fn random_relay_circuits_are_consistent_at_any_time_step() {
+    let mut dice = Dice(0x2026_1231);
+    let (mut expiries, mut chatters) = (0, 0);
+    for trial in 0..120 {
+        let ordered = trial % 2 == 0;
+        let (c, buttons) = random_net(&mut dice, ordered);
+        let presses: Vec<[bool; 2]> = (0..5).map(|_| [(); 2].map(|()| dice.below(2) == 0)).collect();
+        let mut reference: Option<Vec<_>> = None;
+        for steps in [1, 8, 40] {
+            let mut c = c.clone();
+            let mut sim = Simulation::new(&c);
+            let mut seen = Vec::new();
+            for (i, press_now) in presses.iter().enumerate() {
+                for (id, down) in buttons.iter().zip(press_now) {
+                    press(&mut c, *id, *down);
+                }
+                let what = format!("montage {trial}, {steps} pas, appui {i}");
+                for _ in 0..steps {
+                    sim.advance(&c, 0.5 / f64::from(steps)).unwrap();
+                    check_state(&sim, &c, ordered, &what);
+                }
+                let sorted = |set: &std::collections::HashSet<ComponentId>| {
+                    let mut v: Vec<_> = set.iter().map(|id| id.0).collect();
+                    v.sort_unstable();
+                    v
+                };
+                let now = |sim: &Simulation| {
+                    let left: Vec<Option<i64>> = c
+                        .components
+                        .iter()
+                        .map(|x| sim.timer_remaining_s(x.id).map(|s| (s * 1.0e6).round() as i64))
+                        .collect();
+                    (sorted(&sim.elec.relays), sorted(&sim.elec.energized), left)
+                };
+                let state = now(&sim);
+                sim.update_elec();
+                assert_eq!(now(&sim), state, "{what} : état instable");
+                expiries += state.2.iter().flatten().count();
+                chatters += c
+                    .components
+                    .iter()
+                    .filter(|x| x.params == Params::RelayCoil)
+                    .filter(|x| sim.elec.relays.contains(&x.id) != sim.energized(x.id))
+                    .count();
+                seen.push(state);
+            }
+            match &reference {
+                None => reference = Some(seen),
+                Some(r) => assert_eq!(&seen, r, "montage {trial}, {steps} pas"),
+            }
+        }
+    }
+    // Le tirage passe bien par des durées en cours et des relais qui battent.
+    eprintln!("durées en cours : {expiries}, relais battants : {chatters}");
+    assert!(expiries > 50 && chatters > 10, "{expiries}, {chatters}");
+}

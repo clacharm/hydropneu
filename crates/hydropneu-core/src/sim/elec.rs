@@ -14,8 +14,6 @@ use crate::circuit::{Circuit, ComponentId, PortRef};
 
 /// Passes sans stabilité ni cycle, au plus (garde-fou).
 const MAX_PASSES: usize = 1000;
-/// Réponses successives des relais temporisés à un même instant, au plus.
-const MAX_ROUNDS: usize = 32;
 
 /// Potentiel d'une borne.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,16 +178,96 @@ pub(super) fn solve(
 ) -> State {
     let mut relays = previous.relays.clone();
     let mut timers = previous.timers.clone();
-    let is_timer = |p: &Params| matches!(p, Params::TimerCoil { .. });
-    // États des relais, et bobines alimentées, depuis la dernière réponse des
-    // temporisations.
-    let mut history: Vec<(HashSet<ComponentId>, HashSet<ComponentId>)> = Vec::new();
-    let mut rounds = 0;
-    loop {
+    let coils: Vec<_> = parts
+        .iter()
+        .filter_map(|&(id, p)| match *p {
+            Params::TimerCoil { mode, delay_s } => Some((id, mode, delay_s)),
+            _ => None,
+        })
+        .collect();
+    // Une durée non nulle ne laisse à un relais temporisé que deux changements
+    // au même instant : une échéance et une réponse immédiate.
+    let max_rounds = 2 * coils.len() + 1;
+    for round in 0.. {
+        // Relais ordinaires, temporisations tenues : jusqu'à un état déjà vu.
+        // C'est le dernier s'ils sont stables, un plus ancien s'ils battent.
+        let mut history: Vec<(HashSet<ComponentId>, Network)> = Vec::new();
+        let back = loop {
+            let net = Network::new(wiring, parts, &relays, &sensed);
+            let ordinary = |(id, p): &&(ComponentId, &Params)| match p {
+                Params::RelayCoil => net.energized.contains(id),
+                Params::TimerCoil { .. } => relays.contains(id),
+                _ => false,
+            };
+            let next = parts.iter().filter(ordinary).map(|(id, _)| *id).collect();
+            history.push((std::mem::replace(&mut relays, next), net));
+            if let Some(back) = history.iter().rposition(|(r, _)| *r == relays) {
+                break back;
+            }
+            if history.len() == MAX_PASSES {
+                break MAX_PASSES / 2;
+            }
+        };
+        // Réponse des temporisations. Une alimentation qui bat n'est ni une
+        // marche ni une coupure continue.
+        let mut changed = false;
+        if round < max_rounds {
+            for &(id, mode, delay_s) in &coils {
+                let mut seen = history[back..].iter().map(|(_, net)| net.energized.contains(&id));
+                let on = match mode {
+                    TimerMode::OnDelay => seen.all(|on| on),
+                    TimerMode::OffDelay => seen.any(|on| on),
+                };
+                let was_out = relays.contains(&id);
+                let mut start = timers.remove(&id);
+                let out = timer_output(mode, delay_s, on, was_out, &mut start, now);
+                timers.extend(start.map(|s| (id, s)));
+                if out != was_out {
+                    changed = true;
+                    if out {
+                        relays.insert(id);
+                    } else {
+                        relays.remove(&id);
+                    }
+                }
+            }
+        }
+        if !changed {
+            // Contacts et bobines de l'état rendu, pas du précédent.
+            let (relays, net) = history.swap_remove(back);
+            return State {
+                relays,
+                energized: net.energized,
+                closed: net.closed,
+                sensed,
+                potential: net.potential,
+                short: net.short,
+                timers,
+            };
+        }
+    }
+    unreachable!("la dernière réponse ne change rien")
+}
+
+/// Contacts, bobines alimentées et potentiels pour un état des relais.
+struct Network {
+    closed: HashSet<ComponentId>,
+    energized: HashSet<ComponentId>,
+    potential: Vec<Potential>,
+    short: bool,
+}
+
+impl Network {
+    fn new(
+        wiring: &Wiring,
+        parts: &[(ComponentId, &Params)],
+        relays: &HashSet<ComponentId>,
+        sensed: &HashSet<ComponentId>,
+    ) -> Self {
         let mut parent: Vec<usize> = (0..wiring.count).collect();
         let mut closed = HashSet::new();
         for &(id, params) in parts {
-            let Some(true) = contact_closed(id, params, &relays, &sensed) else {
+            let Some(true) = contact_closed(id, params, relays, sensed) else {
                 continue;
             };
             closed.insert(id);
@@ -226,51 +304,6 @@ pub(super) fn solve(
                 }
             }
         }
-        let mut next: HashSet<ComponentId> = parts
-            .iter()
-            .filter(|(id, p)| match p {
-                Params::RelayCoil => energized.contains(id),
-                p => is_timer(p) && relays.contains(id),
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        history.push((relays.clone(), energized.clone()));
-        // Retour à un état déjà vu : le dernier si les relais ordinaires sont
-        // stables, un plus ancien s'ils battent sans fin.
-        let back = match history.iter().rposition(|(r, _)| *r == next) {
-            None if history.len() == MAX_PASSES => Some(MAX_PASSES / 2),
-            back => back,
-        };
-        let mut done = false;
-        if let Some(back) = back {
-            // Au tour des temporisations. Une alimentation qui bat n'est ni
-            // une marche ni une coupure continue.
-            let settled = next.clone();
-            for &(id, params) in parts {
-                let Params::TimerCoil { mode, delay_s } = *params else {
-                    continue;
-                };
-                let mut seen = history[back..].iter().map(|(_, on)| on.contains(&id));
-                let on = match mode {
-                    TimerMode::OnDelay => seen.all(|on| on),
-                    TimerMode::OffDelay => seen.any(|on| on),
-                };
-                let mut start = timers.remove(&id);
-                if timer_output(mode, delay_s, on, relays.contains(&id), &mut start, now) {
-                    next.insert(id);
-                } else {
-                    next.remove(&id);
-                }
-                timers.extend(start.map(|s| (id, s)));
-            }
-            history.clear();
-            rounds += 1;
-            done = next == settled || rounds == MAX_ROUNDS;
-        }
-        if !done {
-            relays = next;
-            continue;
-        }
         let potential = (0..wiring.count)
             .map(|n| {
                 let r = find(&mut parent, n);
@@ -283,14 +316,11 @@ pub(super) fn solve(
                 }
             })
             .collect();
-        return State {
-            relays: next,
-            energized,
+        Network {
             closed,
-            sensed,
+            energized,
             potential,
             short,
-            timers,
-        };
+        }
     }
 }

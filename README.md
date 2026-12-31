@@ -131,6 +131,14 @@ toute la durée. Une interruption avant la fin remet la durée à zéro. Un
 contact est temporisé dès qu'il désigne un relais KT. La durée suit le temps
 simulé (pause, pas à pas, vitesse), le temps restant s'affiche à côté de la
 bobine et dans ses propriétés, et l'arrêt de la simulation remet tout à zéro.
+Notre modèle, sans se réclamer d'une norme ni d'un fabricant : un relais KT
+réagit après les relais ordinaires (K), une fois ceux-ci stables. Une bobine
+KT qui passe d'un relais K à un autre au même instant n'est donc pas coupée,
+et une impulsion fugitive ne la commande pas. Attention à la course : si K1 et
+KT1 sont commandés par le même bouton, K1 agit le premier, et un relais
+commandé par K1 en série avec un contact que KT1 va ouvrir a le temps de
+s'enclencher et de se maintenir. Un relais K qui bat sans fin ne termine
+aucune durée.
 Symboles CEI 60617 redessinés d'après trois documents publics concordants
 ([liste de symboles Maxem](https://support.maxem.io/hubfs/IEC%2060617%20SYMBOLS.pdf),
 [aide AutoCAD Electrical](https://help.autodesk.com/cloudhelp/2019/FRA/AutoCAD-Electrical/files/GUID-DA927086-EEAF-48CB-B9B1-634A4B48C8C7.htm),

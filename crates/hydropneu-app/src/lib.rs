@@ -2106,6 +2106,82 @@ mod tests {
             .any(|(t, _)| t.starts_with("Contact à fermeture (NO) temporisé")));
     }
 
+    /// Saisie au clavier en marche : « 10 » ne passe pas par « 1 ». La valeur
+    /// vaut à la validation, ou quand on clique ailleurs, pour le composant
+    /// qu'on réglait.
+    #[test]
+    fn typing_a_value_applies_only_when_it_is_complete() {
+        use egui::{Event, Key, Modifiers};
+        let kinds = [ComponentKind::TimerCoil, ComponentKind::PressureSwitch];
+        // Écran haut : tout le panneau de propriétés se voit.
+        let frame = |app: &mut HydroPneuApp, ctx: &egui::Context, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 2000.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| app.show(ctx));
+            let texts = out.shapes.into_iter().filter_map(|c| match c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        for (kind, shown) in kinds.into_iter().zip(["3", "50"]) {
+            for click_away in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = HydroPneuApp::new();
+                let mut c = hydropneu_core::Circuit::new("saisie");
+                let id = c.add(kind.default_params(), GridPos::new(0, 0));
+                let other = c.add(kind.default_params(), GridPos::new(12, 0));
+                app.docs[0] = Document::new(c);
+                app.docs[0].selection = Some(id);
+                let value = |app: &mut HydroPneuApp, id| {
+                    let c = app.docs[0].circuit.component_mut(id).unwrap();
+                    *c.params.fields_mut()[0].value
+                };
+                let old = value(&mut app, id);
+                frame(&mut app, &ctx, vec![]);
+                frame(&mut app, &ctx, vec![]);
+                let texts = frame(&mut app, &ctx, vec![]);
+                let field = texts.iter().find(|(t, _)| t.starts_with(shown));
+                let list: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+                let at = field.unwrap_or_else(|| panic!("{shown} : {list:?}")).1.center();
+                let click = |app: &mut HydroPneuApp, at| {
+                    frame(app, &ctx, vec![Event::PointerMoved(at)]);
+                    frame(app, &ctx, vec![button(at, true)]);
+                    frame(app, &ctx, vec![button(at, false)]);
+                    frame(app, &ctx, vec![]);
+                };
+                click(&mut app, at);
+                for t in ["1", "0"] {
+                    frame(&mut app, &ctx, vec![Event::Text(t.to_owned())]);
+                    assert_eq!(value(&mut app, id), old, "{kind:?} : pris en cours de frappe");
+                }
+                if click_away {
+                    let doc = &app.docs[0];
+                    let tf = canvas::Transform::of(doc.view.canvas_rect, &doc.view);
+                    let at = tf.to_screen([12.0, 0.0]);
+                    click(&mut app, at);
+                    assert_eq!(app.docs[0].selection, Some(other));
+                } else {
+                    let key = Key::Enter;
+                    let enter = Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    };
+                    frame(&mut app, &ctx, vec![enter]);
+                }
+                frame(&mut app, &ctx, vec![]);
+                assert_eq!(value(&mut app, id), 10.0, "{kind:?}, clic ailleurs : {click_away}");
+                assert_eq!(value(&mut app, other), old);
+            }
+        }
+    }
+
     /// Le même distributeur, posé depuis chaque espace.
     #[test]
     fn a_valve_inserted_in_an_electrical_workspace_has_solenoids() {
