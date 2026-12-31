@@ -791,7 +791,7 @@ Réglé le 16/12/2026 :
    plusieurs fils), contacts fermés réunis, potentiel + / 0 V / flottant
    par réseau ; une charge (bobine de relais, bobine Y, voyant) est
    alimentée quand ses deux bornes sont l'une au + et l'autre au 0 V ;
-   point fixe sur les relais (32 passes au plus) ; un court-circuit
+   point fixe sur les relais (64 passes au plus) ; un court-circuit
    n'alimente rien et s'affiche. Le pressostat a un écart de 5 % (0,2 bar
    au moins). Exemples électropneumatiques 1 à 4 et électrohydraulique 1
    (4/3 Y1/Y2 centré par ressorts, pressostat B1 à 80 bar et voyant H1).
@@ -809,8 +809,9 @@ Réglé le 16/12/2026 :
    Relais temporisé (KT) ajouté le 31/12/2026 : au travail ou au repos,
    durée comptée en temps simulé, pas de calcul arrêté sur l'échéance
    (durée exacte quel que soit le pas). Une coupure (ou un retour du
-   courant, au repos) avant la fin efface le départ. À un même
-   instant, les bascules immédiates suivent les relais ordinaires passe par
-   passe ; départs, remises à zéro et échéances ne sont décidés que sur
-   l'état stable, et un relais qui bat sans fin ne termine aucune durée. Électrohydraulique 5 :
+   courant, au repos) avant la fin efface le départ. Un relais
+   temporisé réagit après les relais ordinaires, une fois ceux-ci stables :
+   une bobine reprise par un autre contact au même instant n'est pas coupée ;
+   si K et KT changent ensemble, K agit le premier. Un relais qui bat sans
+   fin ne termine aucune durée. Électrohydraulique 5 :
    serrage à 80 bar tenu 3 s, puis retour.
