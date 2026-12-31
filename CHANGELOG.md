@@ -19,7 +19,7 @@ Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le
 
 ### Modifié
 
-- 31/12/2026 : le menu des espaces de travail montre leurs icônes ; la recherche ignore les traits d'union ; changer d'espace de travail s'annule (Ctrl Z) et marque le montage comme modifié.
+- 31/12/2026 : le menu des espaces de travail montre leurs icônes ; la recherche ignore les traits d'union ; un nouveau montage garde l'espace de travail du montage affiché ; changer d'espace de travail s'annule (Ctrl Z) et marque le montage comme modifié.
 - 26/12/2026 : légende en pressions relatives.
 - 25/12/2026 : liaisons de chaque énergie distinctes à l'arrêt ; étiquette du moteur placée hors de la légende.
 - 16/12/2026 : mesures relevées toutes les millisecondes ; butées de vérin raidies.

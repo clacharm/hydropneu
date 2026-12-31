@@ -753,7 +753,12 @@ impl HydroPneuApp {
             Action::NewDocument => {
                 self.untitled += 1;
                 let name = format!("Sans titre {}", self.untitled);
-                self.docs.push(Document::new(Circuit::new(name)));
+                let mut circuit = Circuit::new(name);
+                // On continue dans l'espace de travail du montage affiché.
+                if let Some(doc) = self.docs.get(self.active) {
+                    circuit.workspace = doc.circuit.workspace;
+                }
+                self.docs.push(Document::new(circuit));
                 self.active = self.docs.len() - 1;
                 self.status = "Nouveau montage : insérer des composants depuis le ruban.".to_owned();
                 return;
@@ -2119,12 +2124,34 @@ mod tests {
         run_frame(&mut app, &ctx);
         app.run(Action::NewDocument, &ctx);
         run_frame(&mut app, &ctx);
-        assert_eq!(app.tab, RibbonTab::Schema, "nouveau montage, hydraulique");
+        assert_eq!(app.tab, RibbonTab::Electrical, "nouveau montage, même espace");
+        app.active = 0;
+        run_frame(&mut app, &ctx);
         app.tab = RibbonTab::Electrical;
+        run_frame(&mut app, &ctx);
         app.docs.push(Document::new(examples::pneumatique1()));
         app.active = app.docs.len() - 1;
         run_frame(&mut app, &ctx);
         assert_eq!(app.tab, RibbonTab::Electrical, "hydraulique vers pneumatique");
+    }
+
+    /// Un nouveau montage hérite de l'espace du montage affiché.
+    #[test]
+    fn a_new_document_keeps_the_workspace() {
+        let ctx = egui::Context::default();
+        for w in Workspace::ALL {
+            let mut app = HydroPneuApp::new();
+            app.run(Action::SetWorkspace(w), &ctx);
+            app.run(Action::NewDocument, &ctx);
+            let doc = app.doc().unwrap();
+            assert_eq!(doc.circuit.workspace, w);
+            assert!(doc.circuit.components.is_empty() && !doc.dirty);
+        }
+        // Tous les montages fermés : l'espace par défaut.
+        let mut app = HydroPneuApp::new();
+        app.docs.clear();
+        app.run(Action::NewDocument, &ctx);
+        assert_eq!(app.doc().unwrap().circuit.workspace, Workspace::Hydraulic);
     }
 
     /// L'espace est enregistré avec le montage : le changer se voit et s'annule.
