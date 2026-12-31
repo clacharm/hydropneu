@@ -974,3 +974,62 @@ fn a_chattering_relay_does_not_delay_another_timer() {
     sim.advance(&c, 0.001).unwrap();
     assert!(sim.contact_closed(out) && sim.energized(lamp));
 }
+
+/// Un relais bat ailleurs : KT1, qui se coupe lui-même, repart au même instant
+/// sans impulsion visible, et sa période reste exacte.
+#[test]
+fn a_chattering_relay_does_not_disturb_a_self_driven_timer() {
+    let mut n = Net::new();
+    let k1 = n.coil(Params::RelayCoil);
+    n.feed(k1, false, k1);
+    let timer = n.timer(TimerMode::OnDelay, 0.5);
+    n.feed(timer, false, timer);
+    let lamp = n.coil(Params::Lamp);
+    let out = n.feed(timer, true, lamp);
+    let c = n.c;
+    let mut sim = Simulation::new(&c);
+    for _ in 0..180 {
+        sim.advance(&c, 0.01).unwrap();
+        assert!(!sim.contact_closed(out) && sim.energized(timer), "t = {}", sim.time());
+    }
+    // 1,8 s : trois périodes, puis 0,3 s.
+    let left = sim.timer_remaining_s(timer).unwrap();
+    assert!((left - 0.2).abs() < 1e-6, "reste {left} s");
+}
+
+/// KT1 passe de K1 au dernier relais d'une longue cascade, au même instant,
+/// avec ou sans relais qui bat ailleurs : il n'est pas coupé.
+#[test]
+fn a_long_relay_chain_is_not_taken_for_a_chatter() {
+    for chatter in [false, true] {
+        let mut n = Net::new();
+        if chatter {
+            let k = n.coil(Params::RelayCoil);
+            n.feed(k, false, k);
+        }
+        let k1 = n.coil(Params::RelayCoil);
+        let s1 = n.button(&[k1]);
+        let (mut last, mut normally_open) = (k1, false);
+        for _ in 0..70 {
+            let k = n.coil(Params::RelayCoil);
+            n.feed(last, normally_open, k);
+            (last, normally_open) = (k, true);
+        }
+        let timer = n.timer(TimerMode::OnDelay, 0.2);
+        n.feed(k1, true, timer);
+        n.feed(last, true, timer);
+        let lamp = n.coil(Params::Lamp);
+        let out = n.feed(timer, true, lamp);
+        let mut c = n.c;
+        press(&mut c, s1, true);
+        let mut sim = Simulation::new(&c);
+        run(&mut sim, &mut c, 0.3);
+        assert!(sim.contact_closed(out));
+        press(&mut c, s1, false);
+        for _ in 0..20 {
+            run(&mut sim, &mut c, 0.001);
+            assert!(sim.contact_closed(out), "bat ailleurs : {chatter}");
+        }
+        assert!(sim.energized(last));
+    }
+}
