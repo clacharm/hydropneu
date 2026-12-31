@@ -513,6 +513,8 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     let mut edited = false;
     let mut changed = false;
     let mut started = false;
+    // Durée d'un relais temporisé en cours de saisie au clavier.
+    let mut typing = false;
     // Vérins qui peuvent actionner un galet.
     let cylinders: Vec<(ComponentId, String)> = doc
         .circuit
@@ -556,9 +558,6 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     // électroaimant.
     let mut coil_on: Option<(ComponentId, hydropneu_core::CoilSide)> = None;
     let electrical = doc.circuit.workspace.is_electrical();
-    // Champs propres à chaque composant : un texte en cours de saisie ne passe
-    // pas à celui qu'on sélectionne ensuite.
-    let fields_id = ("hp_champs", id.0);
     if let Some(comp) = doc.circuit.component_mut(id) {
         valve_ui(
             ui,
@@ -602,12 +601,10 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             }
         }
         if let Params::Load { cylinder, law } = &mut comp.params {
-            let load = ui.push_id(fields_id, |ui| {
-                load_ui(ui, pal, cylinder, law, &rods, &mut started, &mut changed)
-            });
-            edited |= load.inner;
+            edited |= load_ui(ui, pal, cylinder, law, &rods, &mut started, &mut changed);
         }
         let is_load = comp.kind() == hydropneu_core::ComponentKind::Load;
+        let is_timer = comp.kind() == ComponentKind::TimerCoil;
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");
@@ -624,14 +621,13 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                             (_, "s") => (0.01 * f.value.abs()).max(0.05),
                             _ => (f.max - f.min) / 2000.0,
                         };
-                        let field = egui::DragValue::new(f.value)
-                            .range(f.min..=f.max)
-                            .speed(speed)
-                            // En marche, « 10 » ne doit pas passer par « 1 » :
-                            // un relais ou un capteur en garderait la trace.
-                            .update_while_editing(false)
-                            .suffix(format!(" {}", f.unit));
-                        let r = ui.push_id((fields_id, f.label), |ui| ui.add(field)).inner;
+                        let r = ui.add(
+                            egui::DragValue::new(f.value)
+                                .range(f.min..=f.max)
+                                .speed(speed)
+                                .suffix(format!(" {}", f.unit)),
+                        );
+                        typing |= is_timer && r.has_focus();
                         started |= r.drag_started() || r.gained_focus();
                         changed |= r.changed();
                         ui.end_row();
@@ -667,6 +663,7 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             s.command = Command::Solenoid;
         }
     }
+    doc.hold_delay(typing.then_some(id), &before);
     if started || edited {
         doc.checkpoint_from(before);
     }
@@ -962,15 +959,8 @@ fn load_ui(
                     let low = if i == 0 { 0.0 } else { points[i - 1][0] };
                     let high = points.get(i + 1).map_or(3000.0, |p| p[0]);
                     let [x, f] = &mut points[i];
-                    let x = egui::DragValue::new(x)
-                        .range(low..=high)
-                        .update_while_editing(false)
-                        .suffix(" mm");
-                    let f = egui::DragValue::new(f)
-                        .range(-1.0e6..=1.0e6)
-                        .speed(5.0)
-                        .update_while_editing(false)
-                        .suffix(" N");
+                    let x = egui::DragValue::new(x).range(low..=high).suffix(" mm");
+                    let f = egui::DragValue::new(f).range(-1.0e6..=1.0e6).speed(5.0).suffix(" N");
                     for r in [ui.add(x), ui.add(f)] {
                         *started |= r.drag_started() || r.gained_focus();
                         *changed |= r.changed();

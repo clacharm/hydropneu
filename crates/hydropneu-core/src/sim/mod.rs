@@ -162,6 +162,8 @@ pub struct Simulation {
     /// Partie commande électrique : bornes réunies par les fils, et état.
     wiring: elec::Wiring,
     elec: elec::State,
+    /// Durée tenue pendant sa saisie (relais temporisé, s).
+    held_delay: Option<(ComponentId, f64)>,
 }
 
 struct UnionFind(Vec<usize>);
@@ -516,6 +518,7 @@ impl Simulation {
             connections: circuit.connections.len(),
             wiring: elec::Wiring::new(circuit),
             elec: elec::State::default(),
+            held_delay: None,
         };
         sim.refresh(circuit);
         sim.record_flows();
@@ -538,6 +541,11 @@ impl Simulation {
             if let Some(c) = circuit.component(el.id) {
                 el.params = c.params.clone();
             }
+            if let (Params::TimerCoil { delay_s, .. }, Some((id, held))) = (&mut el.params, self.held_delay) {
+                if id == el.id {
+                    *delay_s = held;
+                }
+            }
             el.loads.clear();
             for c in &circuit.components {
                 match &c.params {
@@ -548,6 +556,12 @@ impl Simulation {
             let rpm = el.driver.and_then(|m| self.motors.get(&m));
             el.speed = rpm.map_or(0.0, |n| rpm_to_rad_s(*n));
         }
+    }
+
+    /// Durée (s) que le calcul garde pour un relais temporisé, à la place de
+    /// celle du montage, tant qu'on la saisit.
+    pub fn hold_delay(&mut self, held: Option<(ComponentId, f64)>) {
+        self.held_delay = held;
     }
 
     pub fn time(&self) -> f64 {

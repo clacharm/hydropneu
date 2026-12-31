@@ -187,7 +187,11 @@ impl HydroPneuApp {
         let mut actions = Vec::new();
         self.keyboard(ctx, &mut actions);
         self.receive_files(ctx);
+        if let Some(doc) = self.docs.get_mut(self.active) {
+            doc.apply_delay_hold();
+        }
         self.tick(ctx);
+        self.docs.iter_mut().for_each(Document::expire_delay_hold);
         let sim = self.sim_status();
 
         egui::TopBottomPanel::top("hp_barre")
@@ -650,6 +654,7 @@ impl HydroPneuApp {
                     doc.run = Some(simulation::Run::new(&doc.circuit, speed));
                     doc.last_recording = None;
                 }
+                doc.apply_delay_hold();
                 if let Some(run) = doc.run.as_mut() {
                     run.running = false;
                     if let Err(e) = run.advance(&mut doc.circuit, simulation::STEP_S) {
@@ -2106,17 +2111,26 @@ mod tests {
             .any(|(t, _)| t.starts_with("Contact à fermeture (NO) temporisé")));
     }
 
-    /// Saisie au clavier en marche : « 10 » ne passe pas par « 1 ». La valeur
-    /// vaut à la validation, ou quand on clique ailleurs, pour le composant
-    /// qu'on réglait.
+    /// Saisie au clavier en marche : « 10 » passe par « 1 » dans le montage,
+    /// pas dans le calcul. À la fin (Entrée, autre composant choisi dans
+    /// l'arbre, autre montage), la valeur est au bon endroit et le calcul la
+    /// prend.
     #[test]
-    fn typing_a_value_applies_only_when_it_is_complete() {
+    fn typing_a_delay_does_not_switch_the_relay() {
         use egui::{Event, Key, Modifiers};
-        let kinds = [ComponentKind::TimerCoil, ComponentKind::PressureSwitch];
-        // Écran haut : tout le panneau de propriétés se voit.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum End {
+            Enter,
+            Tree,
+            Tab,
+            Hidden,
+        }
+        // Écran haut : tout le panneau de propriétés se voit. Images de temps
+        // nul : seul `advance` fait avancer la simulation.
         let frame = |app: &mut HydroPneuApp, ctx: &egui::Context, events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 2000.0))),
+                time: Some(0.0),
                 events,
                 ..Default::default()
             };
@@ -2127,47 +2141,70 @@ mod tests {
             });
             texts.collect::<Vec<_>>()
         };
-        for (kind, shown) in kinds.into_iter().zip(["3", "50"]) {
-            for click_away in [false, true] {
-                let ctx = egui::Context::default();
-                let mut app = HydroPneuApp::new();
-                let mut c = hydropneu_core::Circuit::new("saisie");
-                let id = c.add(kind.default_params(), GridPos::new(0, 0));
-                let other = c.add(kind.default_params(), GridPos::new(12, 0));
-                app.docs[0] = Document::new(c);
-                app.docs[0].selection = Some(id);
-                let value = |app: &mut HydroPneuApp, id| {
-                    let c = app.docs[0].circuit.component_mut(id).unwrap();
-                    *c.params.fields_mut()[0].value
-                };
-                let old = value(&mut app, id);
+        // KT1 alimenté en permanence par un interrupteur fermé, et KT2 isolé.
+        let build = |delay: f64| {
+            let mut c = hydropneu_core::Circuit::new("saisie");
+            let g0 = c.add(Params::PowerSupply, GridPos::new(0, 0));
+            let timer = |delay_s| Params::TimerCoil {
+                mode: hydropneu_core::TimerMode::OnDelay,
+                delay_s,
+            };
+            let kt1 = c.add(timer(delay), GridPos::new(12, 0));
+            let kt2 = c.add(timer(7.0), GridPos::new(24, 0));
+            for (a, b) in [("+", "A1"), ("0V", "A2")] {
+                c.connect(PortRef::new(g0, a), PortRef::new(kt1, b), vec![]).unwrap();
+            }
+            (Document::new(c), kt1, kt2)
+        };
+        let delay = |app: &HydroPneuApp, doc: usize, id| match app.docs[doc].circuit.component(id).unwrap().params {
+            Params::TimerCoil { delay_s, .. } => delay_s,
+            _ => unreachable!(),
+        };
+        // Temps restant après `s` secondes de simulation (par images).
+        let after = |app: &mut HydroPneuApp, s: f64, id| {
+            let doc = &mut app.docs[0];
+            doc.apply_delay_hold();
+            let run = doc.run.as_mut().unwrap();
+            run.advance(&mut doc.circuit, s).unwrap();
+            run.engine.timer_remaining_s(id)
+        };
+        for end in [End::Enter, End::Tree, End::Tab, End::Hidden] {
+            let ctx = egui::Context::default();
+            let mut app = HydroPneuApp::new();
+            let (doc, kt1, kt2) = build(3.0);
+            app.docs = vec![doc, build(4.0).0];
+            app.active = 0;
+            app.docs[0].selection = Some(kt1);
+            app.docs[1].selection = Some(kt1);
+            app.docs[0].run = Some(simulation::Run::new(&app.docs[0].circuit, 1.0));
+            app.docs[0].run.as_mut().unwrap().running = false;
+            assert!((after(&mut app, 2.0, kt1).unwrap() - 1.0).abs() < 1e-6);
+            for _ in 0..3 {
                 frame(&mut app, &ctx, vec![]);
+            }
+            let texts = frame(&mut app, &ctx, vec![]);
+            let place = |wanted: &dyn Fn(&str) -> bool| texts.iter().find(|(t, _)| wanted(t)).map(|t| t.1.center());
+            let click = |app: &mut HydroPneuApp, at| {
+                frame(app, &ctx, vec![Event::PointerMoved(at)]);
+                frame(app, &ctx, vec![button(at, true)]);
+                frame(app, &ctx, vec![button(at, false)]);
+                frame(app, &ctx, vec![]);
+            };
+            let list: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+            let field = place(&|t| t.starts_with("3") && t.ends_with(" s") && !t.contains("KT"));
+            click(&mut app, field.unwrap_or_else(|| panic!("champ : {list:?}")));
+            for (t, typed) in [("1", 1.0), ("0", 10.0)] {
+                frame(&mut app, &ctx, vec![Event::Text(t.to_owned())]);
                 frame(&mut app, &ctx, vec![]);
-                let texts = frame(&mut app, &ctx, vec![]);
-                let field = texts.iter().find(|(t, _)| t.starts_with(shown));
-                let list: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
-                let at = field.unwrap_or_else(|| panic!("{shown} : {list:?}")).1.center();
-                let click = |app: &mut HydroPneuApp, at| {
-                    frame(app, &ctx, vec![Event::PointerMoved(at)]);
-                    frame(app, &ctx, vec![button(at, true)]);
-                    frame(app, &ctx, vec![button(at, false)]);
-                    frame(app, &ctx, vec![]);
-                };
-                click(&mut app, at);
-                for t in ["1", "0"] {
-                    frame(&mut app, &ctx, vec![Event::Text(t.to_owned())]);
-                    assert_eq!(value(&mut app, id), old, "{kind:?} : pris en cours de frappe");
-                }
-                if click_away {
-                    let doc = &app.docs[0];
-                    let tf = canvas::Transform::of(doc.view.canvas_rect, &doc.view);
-                    let at = tf.to_screen([12.0, 0.0]);
-                    click(&mut app, at);
-                    assert_eq!(app.docs[0].selection, Some(other));
-                } else {
-                    let key = Key::Enter;
+                // Le montage suit la frappe, le calcul garde 3 s.
+                assert_eq!(delay(&app, 0, kt1), typed, "{end:?}");
+                let left = after(&mut app, 0.25, kt1).expect("KT1 a basculé pendant la frappe");
+                assert!(left <= 0.75 + 1e-6, "{end:?} : reste {left} s");
+            }
+            match end {
+                End::Enter => {
                     let enter = Event::Key {
-                        key,
+                        key: Key::Enter,
                         physical_key: None,
                         pressed: true,
                         repeat: false,
@@ -2175,10 +2212,36 @@ mod tests {
                     };
                     frame(&mut app, &ctx, vec![enter]);
                 }
-                frame(&mut app, &ctx, vec![]);
-                assert_eq!(value(&mut app, id), 10.0, "{kind:?}, clic ailleurs : {click_away}");
-                assert_eq!(value(&mut app, other), old);
+                End::Tree => {
+                    let at = place(&|t| t.starts_with("KT2") && !t.contains("·"));
+                    click(&mut app, at.unwrap_or_else(|| panic!("arbre : {list:?}")));
+                    assert_eq!(app.docs[0].selection, Some(kt2));
+                }
+                End::Tab => {
+                    let tabs: Vec<_> = texts
+                        .iter()
+                        .filter(|(t, r)| t.starts_with("saisie") && r.top() < 44.0)
+                        .collect();
+                    click(&mut app, tabs[1].1.center());
+                    assert_eq!(app.active, 1);
+                }
+                End::Hidden => {
+                    app.curves_open = true;
+                    app.curves_full = true;
+                }
             }
+            for _ in 0..3 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            assert_eq!(delay(&app, 0, kt1), 10.0, "{end:?}");
+            assert_eq!(
+                (delay(&app, 0, kt2), delay(&app, 1, kt1), delay(&app, 1, kt2)),
+                (7.0, 4.0, 7.0),
+                "{end:?}"
+            );
+            // 2,75 s comptées sur 10.
+            let left = after(&mut app, 0.25, kt1).unwrap();
+            assert!((left - 7.25).abs() < 1e-6, "{end:?} : reste {left} s");
         }
     }
 

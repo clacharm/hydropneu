@@ -1037,6 +1037,11 @@ fn a_long_relay_chain_is_not_taken_for_a_chatter() {
 impl Net {
     /// Contacts `(relais, NO)` en série entre le + et la bobine `to`.
     fn series(&mut self, contacts: &[(ComponentId, bool)], to: ComponentId) {
+        self.series_to(contacts, to, "A1");
+    }
+
+    /// De même, jusqu'à une borne quelconque.
+    fn series_to(&mut self, contacts: &[(ComponentId, bool)], to: ComponentId, end: &str) {
         let (mut from, mut port) = (self.g0, "+");
         for &(relay, normally_open) in contacts {
             let relay = Some(relay);
@@ -1044,7 +1049,7 @@ impl Net {
             self.wire(from, port, k, "1");
             (from, port) = (k, "2");
         }
-        self.wire(from, port, to, "A1");
+        self.wire(from, port, to, end);
     }
 }
 
@@ -1106,6 +1111,46 @@ fn an_ordinary_relay_wins_the_race_against_a_timer() {
     }
 }
 
+/// K1 alimenté en direct ferme un contact entre + et 0 V : il bat, et un état
+/// sur deux est en court-circuit. Le court-circuit s'annonce et coupe tout, y
+/// compris une temporisation en cours.
+#[test]
+fn a_chatter_through_a_short_circuit_powers_nothing() {
+    let mut n = Net::new();
+    let (k1, lamp) = (n.coil(Params::RelayCoil), n.coil(Params::Lamp));
+    let on = n.timer(TimerMode::OnDelay, 0.5);
+    let off = n.timer(TimerMode::OffDelay, 0.5);
+    let s1 = n.button(&[k1]);
+    let (g0, plus) = (n.g0, "+");
+    for id in [lamp, on, off] {
+        n.wire(g0, plus, id, "A1");
+    }
+    n.series_to(&[(k1, true)], g0, "0V");
+    let mut c = n.c;
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 0.3);
+    assert!(!sim.short_circuit() && sim.energized(lamp));
+    press(&mut c, s1, true);
+    for _ in 0..700 {
+        run(&mut sim, &mut c, 0.001);
+        assert!(sim.short_circuit());
+        assert!([k1, lamp, on, off].iter().all(|id| !sim.energized(*id)));
+        assert!(!sim.elec.relays.contains(&on));
+        // Au repos : la durée court depuis le court-circuit.
+        assert_eq!(
+            sim.elec.relays.contains(&off),
+            sim.time() < 0.8005,
+            "t = {}",
+            sim.time()
+        );
+    }
+    press(&mut c, s1, false);
+    run(&mut sim, &mut c, 0.1);
+    assert!(!sim.short_circuit() && sim.energized(lamp));
+    let left = sim.timer_remaining_s(on).unwrap();
+    assert!((left - 0.4).abs() < 1e-6, "reste {left} s");
+}
+
 /// Tirage reproductible (xorshift, graine fixe).
 struct Dice(u64);
 
@@ -1121,8 +1166,9 @@ impl Dice {
 /// Montage au hasard : deux relais commandés par des boutons, puis des relais
 /// ordinaires ou temporisés, alimentés par une ou deux branches de contacts.
 /// `ordered` : un relais ne dépend que des précédents ou de son propre
-/// auto-maintien, aucun ne peut battre.
-fn random_net(dice: &mut Dice, ordered: bool) -> (Circuit, [ComponentId; 2]) {
+/// auto-maintien, aucun ne peut battre. `shorts` : une branche de contacts
+/// relie en plus le + au 0 V.
+fn random_net(dice: &mut Dice, ordered: bool, shorts: bool) -> (Circuit, [ComponentId; 2]) {
     let mut n = Net::new();
     let inputs = [(); 2].map(|()| n.coil(Params::RelayCoil));
     let buttons = inputs.map(|k| n.button(&[k]));
@@ -1149,6 +1195,13 @@ fn random_net(dice: &mut Dice, ordered: bool) -> (Circuit, [ComponentId; 2]) {
             n.series(&[(coils[i], true), (coils[dice.below(i)], true)], coils[i]);
         }
     }
+    if shorts {
+        let branch: Vec<_> = (0..1 + dice.below(2))
+            .map(|_| (coils[dice.below(coils.len())], dice.below(2) == 0))
+            .collect();
+        let g0 = n.g0;
+        n.series_to(&branch, g0, "0V");
+    }
     // Rien d'hydraulique : de grands pas suffisent.
     n.c.settings.max_step_ms = 25.0;
     (n.c, buttons)
@@ -1168,7 +1221,7 @@ fn check_state(sim: &Simulation, c: &Circuit, strict: bool, what: &str) {
                 }
             }
             Params::RelayCoil | Params::TimerCoil { .. } => {
-                let supplied = on(x.id, "A1") == Some(Potential::Plus);
+                let supplied = on(x.id, "A1") == Some(Potential::Plus) && !sim.short_circuit();
                 assert_eq!(sim.energized(x.id), supplied, "{what} : bobine {:?}", x.id);
                 let out = sim.elec.relays.contains(&x.id);
                 let waiting = sim.timer_remaining_s(x.id).is_some();
@@ -1181,16 +1234,36 @@ fn check_state(sim: &Simulation, c: &Circuit, strict: bool, what: &str) {
     }
 }
 
+/// Relais ordinaires déroulés depuis l'état rendu, temporisations tenues : un
+/// court-circuit rencontré doit avoir été annoncé.
+fn check_short(sim: &Simulation, what: &str) {
+    let parts: Vec<(ComponentId, &Params)> = sim.elements.iter().map(|e| (e.id, &e.params)).collect();
+    let mut relays = sim.elec.relays.clone();
+    let mut short = false;
+    for _ in 0..40 {
+        let net = elec::Network::new(&sim.wiring, &parts, &relays, &sim.elec.sensed);
+        short |= net.short;
+        for (id, p) in &parts {
+            if **p == Params::RelayCoil {
+                relays.remove(id);
+                relays.extend(net.energized.get(id));
+            }
+        }
+    }
+    assert_eq!(sim.short_circuit(), short, "{what} : court-circuit");
+}
+
 /// Petits montages tirés au sort : le calcul se termine, l'état rendu est
 /// cohérent, le refaire au même instant ne change rien, et rien ne dépend du
 /// pas de temps demandé.
 #[test]
 fn random_relay_circuits_are_consistent_at_any_time_step() {
     let mut dice = Dice(0x2026_1231);
-    let (mut expiries, mut chatters) = (0, 0);
-    for trial in 0..120 {
+    let (mut expiries, mut chatters, mut shorted) = (0, 0, 0);
+    for trial in 0..180 {
         let ordered = trial % 2 == 0;
-        let (c, buttons) = random_net(&mut dice, ordered);
+        let shorts = trial % 3 == 2;
+        let (c, buttons) = random_net(&mut dice, ordered, shorts);
         let presses: Vec<[bool; 2]> = (0..5).map(|_| [(); 2].map(|()| dice.below(2) == 0)).collect();
         let mut reference: Option<Vec<_>> = None;
         for steps in [1, 8, 40] {
@@ -1204,8 +1277,11 @@ fn random_relay_circuits_are_consistent_at_any_time_step() {
                 let what = format!("montage {trial}, {steps} pas, appui {i}");
                 for _ in 0..steps {
                     sim.advance(&c, 0.5 / f64::from(steps)).unwrap();
-                    check_state(&sim, &c, ordered, &what);
+                    // Un relais peut battre par le court-circuit qu'il ferme.
+                    check_state(&sim, &c, ordered && !shorts, &what);
+                    assert!(shorts || !sim.short_circuit());
                 }
+                check_short(&sim, &what);
                 let sorted = |set: &std::collections::HashSet<ComponentId>| {
                     let mut v: Vec<_> = set.iter().map(|id| id.0).collect();
                     v.sort_unstable();
@@ -1217,7 +1293,12 @@ fn random_relay_circuits_are_consistent_at_any_time_step() {
                         .iter()
                         .map(|x| sim.timer_remaining_s(x.id).map(|s| (s * 1.0e6).round() as i64))
                         .collect();
-                    (sorted(&sim.elec.relays), sorted(&sim.elec.energized), left)
+                    (
+                        sorted(&sim.elec.relays),
+                        sorted(&sim.elec.energized),
+                        left,
+                        sim.short_circuit(),
+                    )
                 };
                 let state = now(&sim);
                 sim.update_elec();
@@ -1229,6 +1310,7 @@ fn random_relay_circuits_are_consistent_at_any_time_step() {
                     .filter(|x| x.params == Params::RelayCoil)
                     .filter(|x| sim.elec.relays.contains(&x.id) != sim.energized(x.id))
                     .count();
+                shorted += usize::from(state.3);
                 seen.push(state);
             }
             match &reference {
@@ -1238,6 +1320,9 @@ fn random_relay_circuits_are_consistent_at_any_time_step() {
         }
     }
     // Le tirage passe bien par des durées en cours et des relais qui battent.
-    eprintln!("durées en cours : {expiries}, relais battants : {chatters}");
-    assert!(expiries > 50 && chatters > 10, "{expiries}, {chatters}");
+    eprintln!("durées en cours : {expiries}, relais battants : {chatters}, courts-circuits : {shorted}");
+    assert!(
+        expiries > 50 && chatters > 10 && shorted > 20,
+        "{expiries}, {chatters}, {shorted}"
+    );
 }

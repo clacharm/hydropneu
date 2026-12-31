@@ -84,11 +84,25 @@ pub struct Document {
     /// Réglages des courbes (graphes, zoom, curseurs, couleurs), gardés
     /// d'un essai à l'autre.
     pub curves: crate::curves::CurvesView,
+    /// Durée d'un relais temporisé en cours de saisie.
+    delay_hold: Option<DelayHold>,
     undo: Vec<Circuit>,
     redo: Vec<Circuit>,
 }
 
 const HISTORY: usize = 200;
+
+/// Pendant la frappe, « 10 » passe par « 1 » : le montage suit chaque chiffre,
+/// mais le calcul garde la durée d'avant la saisie, sinon le relais
+/// basculerait pour de bon.
+#[derive(Clone, Copy)]
+struct DelayHold {
+    id: ComponentId,
+    /// Durée d'avant la saisie (s).
+    delay_s: f64,
+    /// Champ dessiné, avec le focus, depuis la dernière image.
+    drawn: bool,
+}
 
 impl Document {
     pub fn new(circuit: Circuit) -> Self {
@@ -107,8 +121,43 @@ impl Document {
             run: None,
             last_recording: None,
             curves: crate::curves::CurvesView::default(),
+            delay_hold: None,
             undo: Vec::new(),
             redo: Vec::new(),
+        }
+    }
+
+    /// Relais temporisé dont le champ de durée a le focus clavier dans cette
+    /// image ; `before` : montage d'avant cette image.
+    pub fn hold_delay(&mut self, typing: Option<ComponentId>, before: &Circuit) {
+        self.delay_hold = typing.and_then(|id| {
+            let delay_s = match (self.delay_hold, &before.component(id)?.params) {
+                (Some(hold), _) if hold.id == id => hold.delay_s,
+                (_, hydropneu_core::Params::TimerCoil { delay_s, .. }) => *delay_s,
+                _ => return None,
+            };
+            Some(DelayHold {
+                id,
+                delay_s,
+                drawn: true,
+            })
+        });
+    }
+
+    /// Donne au calcul la durée tenue, à appeler avant de l'avancer.
+    pub fn apply_delay_hold(&mut self) {
+        if let Some(run) = &mut self.run {
+            let hold = self.delay_hold.filter(|h| h.drawn);
+            run.engine.hold_delay(hold.map(|h| (h.id, h.delay_s)));
+        }
+    }
+
+    /// Nouvelle image : la durée n'est plus tenue si son champ n'est pas
+    /// redessiné.
+    pub fn expire_delay_hold(&mut self) {
+        self.delay_hold = self.delay_hold.filter(|h| h.drawn);
+        if let Some(h) = &mut self.delay_hold {
+            h.drawn = false;
         }
     }
 
