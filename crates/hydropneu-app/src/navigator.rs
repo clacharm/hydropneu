@@ -2,7 +2,7 @@
 
 use egui::{CollapsingHeader, RichText, Ui};
 use hydropneu_core::{
-    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, LoadLaw, Params, PneuCenter, PortRef,
+    calc, Circuit, Command, ComponentId, ComponentKind, ControlPreset, LoadLaw, Params, PneuCenter, PortRef, TimerMode,
     ValveCenter, ValvePosition,
 };
 use hydropneu_ui::widgets::{card, card_header};
@@ -370,7 +370,27 @@ pub(crate) fn derived(circuit: &Circuit, id: ComponentId) -> Vec<String> {
             Some(s) => format!("Mesure l'arbre de {} ({})", s.tag, s.kind().label().to_lowercase()),
             None => "Aucun arbre mesuré : le choisir ci-dessous".to_owned(),
         }],
+        Params::TimerCoil { mode, delay_s } => {
+            let delay = hydropneu_symbols::delay_text(delay_s);
+            vec![match mode {
+                TimerMode::OnDelay => format!(
+                    "Ses contacts basculent {delay} s après la mise sous tension, et reviennent aussitôt à la coupure"
+                ),
+                TimerMode::OffDelay => {
+                    format!("Ses contacts basculent dès la mise sous tension, et reviennent {delay} s après la coupure")
+                }
+            }]
+        }
         Params::RelayContact { relay, normally_open } => vec![match relay.and_then(|k| circuit.component(k)) {
+            Some(k) if matches!(k.params, Params::TimerCoil { .. }) => format!(
+                "Contact {} temporisé de {}",
+                if normally_open {
+                    "à fermeture (NO)"
+                } else {
+                    "à ouverture (NF)"
+                },
+                hydropneu_symbols::shown_tag(circuit, k)
+            ),
             Some(k) => format!(
                 "Contact {} de {} : {} quand sa bobine est alimentée",
                 if normally_open {
@@ -493,6 +513,9 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     let mut edited = false;
     let mut changed = false;
     let mut started = false;
+    // Durée d'un relais temporisé en cours de saisie au clavier.
+    let mut typing = false;
+    let held = doc.held_delay(id);
     // Vérins qui peuvent actionner un galet.
     let cylinders: Vec<(ComponentId, String)> = doc
         .circuit
@@ -522,8 +545,8 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
         .circuit
         .components
         .iter()
-        .filter(|c| c.kind() == ComponentKind::RelayCoil)
-        .map(|c| (c.id, c.tag.clone()))
+        .filter(|c| matches!(c.kind(), ComponentKind::RelayCoil | ComponentKind::TimerCoil))
+        .map(|c| (c.id, hydropneu_symbols::shown_tag(&doc.circuit, c)))
         .collect();
     let valves: Vec<(ComponentId, String)> = doc
         .circuit
@@ -582,6 +605,7 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             edited |= load_ui(ui, pal, cylinder, law, &rods, &mut started, &mut changed);
         }
         let is_load = comp.kind() == hydropneu_core::ComponentKind::Load;
+        let is_timer = comp.kind() == ComponentKind::TimerCoil;
         let fields = comp.params.fields_mut();
         if !fields.is_empty() {
             section(ui, pal, "Paramètres");
@@ -591,10 +615,12 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                 .show(ui, |ui| {
                     for f in fields {
                         ui.label(f.label);
-                        // Une charge va de quelques newtons à des tonnes.
-                        let speed = match is_load {
-                            true => (0.01 * f.value.abs()).max(1.0),
-                            false => (f.max - f.min) / 2000.0,
+                        // Une charge va de quelques newtons à des tonnes, une
+                        // durée du dixième de seconde à l'heure.
+                        let speed = match (is_load, f.unit) {
+                            (true, _) => (0.01 * f.value.abs()).max(1.0),
+                            (_, "s") => (0.01 * f.value.abs()).max(0.05),
+                            _ => (f.max - f.min) / 2000.0,
                         };
                         let r = ui.add(
                             egui::DragValue::new(f.value)
@@ -602,11 +628,19 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                                 .speed(speed)
                                 .suffix(format!(" {}", f.unit)),
                         );
+                        typing |= is_timer && r.has_focus();
                         started |= r.drag_started() || r.gained_focus();
                         changed |= r.changed();
                         ui.end_row();
                     }
                 });
+            if let (true, Some(delay_s)) = (typing, held) {
+                let delay = hydropneu_symbols::delay_text(delay_s);
+                ui.label(dim(
+                    pal,
+                    format!("Le relais garde {delay} s jusqu'à la fin de la saisie."),
+                ));
+            }
         }
         if let Params::VariablePump { compensated, .. } = &mut comp.params {
             edited |= ui
@@ -637,6 +671,7 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
             s.command = Command::Solenoid;
         }
     }
+    doc.hold_delay(typing.then_some(id), &before);
     if started || edited {
         doc.checkpoint_from(before);
     }
@@ -721,11 +756,25 @@ fn elec_ui(
                 "En simulation : cliquer le symbole (appui maintenu pour un bouton-poussoir).",
             ));
         }
+        Params::TimerCoil { mode, .. } => {
+            section(ui, pal, "Temporisation");
+            for m in TimerMode::ALL {
+                *edited |= ui.radio_value(mode, m, m.label()).changed();
+            }
+            ui.label(dim(
+                pal,
+                "Tous les contacts qui désignent ce relais sont temporisés. La durée suit le temps simulé ; \
+                 l'arrêt de la simulation la remet à zéro.",
+            ));
+        }
         Params::RelayContact { relay, normally_open } => {
             section(ui, pal, "Relais");
             *edited |= pick(ui, "hp_contact_relais", relay, relays, "aucun relais");
             if relays.is_empty() {
-                ui.label(dim(pal, "Poser d'abord une bobine de relais (K)."));
+                ui.label(dim(
+                    pal,
+                    "Poser d'abord une bobine de relais (K) ou de relais temporisé (KT).",
+                ));
             }
             section(ui, pal, "Contact");
             *edited |= contact_kind(ui, normally_open);
@@ -842,6 +891,13 @@ fn measure_rows(
         rows.push((
             "Vitesse tige".to_owned(),
             format!("{} cm/s", fr(rod.velocity_mm_s / 10.0, 3)),
+        ));
+    }
+    if comp.kind() == ComponentKind::TimerCoil {
+        let left = engine.timer_remaining_s(comp.id);
+        rows.push((
+            "Temps restant".to_owned(),
+            left.map_or("—".to_owned(), |s| format!("{} s", fr(s, 1))),
         ));
     }
     if let Some(rpm) = engine.motor_speed_rpm(comp.id) {

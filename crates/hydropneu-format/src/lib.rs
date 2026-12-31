@@ -120,6 +120,84 @@ mod tests {
         assert_eq!(from_str(&text).unwrap(), c);
     }
 
+    /// Un fichier d'avant les relais temporisés : même contenu, et le même
+    /// texte une fois réécrit.
+    #[test]
+    fn older_relays_reopen_unchanged() {
+        use hydropneu_core::{ComponentId, Params};
+        let text = r#"{
+  "module": "hydropneu",
+  "version": 1,
+  "circuit": {
+    "name": "Relais",
+    "components": [
+      {
+        "id": 1,
+        "tag": "K1",
+        "pos": {
+          "x": 0,
+          "y": 0
+        },
+        "params": {
+          "type": "relay_coil"
+        }
+      },
+      {
+        "id": 2,
+        "tag": "K1.1",
+        "pos": {
+          "x": 8,
+          "y": 0
+        },
+        "params": {
+          "type": "relay_contact",
+          "relay": 1,
+          "normally_open": true
+        }
+      }
+    ],
+    "connections": []
+  }
+}"#;
+        let c = from_str(text).unwrap();
+        assert_eq!(c.components[0].params, Params::RelayCoil);
+        assert_eq!(
+            c.components[1].params,
+            Params::RelayContact {
+                relay: Some(ComponentId(1)),
+                normally_open: true
+            }
+        );
+        let value = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+        let (old, new) = (value(text), value(&to_string(&c).unwrap()));
+        assert_eq!(
+            new["circuit"]["components"][0]["params"],
+            old["circuit"]["components"][0]["params"]
+        );
+        assert_eq!(
+            new["circuit"]["components"][1]["params"],
+            old["circuit"]["components"][1]["params"]
+        );
+        assert_eq!(new["version"], old["version"]);
+    }
+
+    #[test]
+    fn timers_are_saved() {
+        use hydropneu_core::{GridPos, Params, TimerMode};
+        let mut c = hydropneu_core::examples::electrohydraulique5();
+        c.add(
+            Params::TimerCoil {
+                mode: TimerMode::OffDelay,
+                delay_s: 0.75,
+            },
+            GridPos::new(0, 0),
+        );
+        let text = to_string(&c).unwrap();
+        assert!(text.contains("\"type\": \"timer_coil\""));
+        assert!(text.contains("\"mode\": \"on_delay\"") && text.contains("\"mode\": \"off_delay\""));
+        assert_eq!(from_str(&text).unwrap(), c);
+    }
+
     #[test]
     fn load_curves_are_sorted() {
         use hydropneu_core::{GridPos, LoadLaw, Params};

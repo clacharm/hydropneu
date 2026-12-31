@@ -112,7 +112,8 @@ une alimentation 24 V, des boutons-poussoirs et interrupteurs (contact à
 fermeture NO ou à ouverture NF), des relais (bobine K, et contacts qui
 désignent leur bobine), des fins de course électriques (actionnés par la
 tige d'un vérin, comme un galet), un pressostat (seuil réglable, piqué sur
-une conduite), des bobines Y et un voyant. Une bobine Y désigne un
+une conduite), des bobines Y et un voyant. Le relais temporisé est dans
+le menu du groupe (flèche à côté de « Électricité »). Une bobine Y désigne un
 distributeur et un côté : la commande de ce côté devient un électroaimant.
 Une borne reçoit plusieurs fils.
 
@@ -122,11 +123,34 @@ sont marron au + 24 V, bleus au 0 V, gris hors tension, et un
 court-circuit coupe tout. Un clic sur un bouton le tient appuyé, un clic
 sur un interrupteur le bascule.
 
+Le **relais temporisé** (KT) se règle en secondes, dans un sens ou dans
+l'autre : *au travail*, ses contacts basculent quand la bobine est restée
+alimentée toute la durée, et reviennent aussitôt à la coupure ; *au repos*,
+ils basculent aussitôt et reviennent quand la bobine est restée hors tension
+toute la durée. Une interruption avant la fin remet la durée à zéro. Un
+contact est temporisé dès qu'il désigne un relais KT. La durée suit le temps
+simulé (pause, pas à pas, vitesse), le temps restant s'affiche à côté de la
+bobine et dans ses propriétés, et l'arrêt de la simulation remet tout à zéro.
+Notre modèle, sans se réclamer d'une norme ni d'un fabricant : un relais KT
+réagit après les relais ordinaires (K), une fois ceux-ci stables. Une bobine
+KT qui passe d'un relais K à un autre au même instant n'est donc pas coupée,
+et une impulsion fugitive ne la commande pas. Attention à la course : si K1 et
+KT1 sont commandés par le même bouton, K1 agit le premier, et un relais
+commandé par K1 en série avec un contact que KT1 va ouvrir a le temps de
+s'enclencher et de se maintenir. Un relais K qui bat sans fin ne termine
+aucune durée.
+Symboles CEI 60617 redessinés d'après trois documents publics concordants
+([liste de symboles Maxem](https://support.maxem.io/hubfs/IEC%2060617%20SYMBOLS.pdf),
+[aide AutoCAD Electrical](https://help.autodesk.com/cloudhelp/2019/FRA/AutoCAD-Electrical/files/GUID-DA927086-EEAF-48CB-B9B1-634A4B48C8C7.htm),
+[cours de temporisation](http://michel.all.free.fr/Fichierstexte/tempo.pdf)) ;
+la norme elle-même n'a pas été consultée.
+
 Exemples, ouverts dans leur espace : électropneumatique 1 à 4 (commande directe, commande indirecte
 par relais, marche-arrêt par auto-maintien, aller-retour par fin de
-course) et électrohydraulique 1 à 4 (4/3 à deux bobines, pressostat et
+course) et électrohydraulique 1 à 5 (4/3 à deux bobines, pressostat et
 voyant ; va-et-vient continu par fins de course ; presse à retour au
-pressostat ; pompe à vide au repos et relais verrouillés), vérifiés par `cargo test -j 4 -p hydropneu-core elec_tests`.
+pressostat ; pompe à vide au repos et relais verrouillés ; serrage maintenu 3 s par un
+relais temporisé, puis retour), vérifiés par `cargo test -j 4 -p hydropneu-core elec_tests`.
 
 Convertir un montage Hydro+Pneu en image, sans l'interface :
 

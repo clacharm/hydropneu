@@ -9,11 +9,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog::{Params, PortDomain};
+use crate::catalog::{Params, PortDomain, TimerMode};
 use crate::circuit::{Circuit, ComponentId, PortRef};
 
-/// Relais qui battent (montage oscillant) : on garde le dernier état.
-const MAX_PASSES: usize = 32;
+/// Passes sans stabilité ni cycle, au plus (garde-fou).
+const MAX_PASSES: usize = 1000;
 
 /// Potentiel d'une borne.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +104,8 @@ impl Wiring {
 /// État de la partie commande après un calcul.
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
-    /// Relais dont la bobine est alimentée.
+    /// Relais dont les contacts sont basculés : bobine alimentée, ou
+    /// temporisation écoulée (ou en cours) d'un relais temporisé.
     pub relays: HashSet<ComponentId>,
     /// Charges alimentées : bobines de relais et de distributeurs, voyants.
     pub energized: HashSet<ComponentId>,
@@ -116,6 +117,28 @@ pub(super) struct State {
     pub potential: Vec<Potential>,
     /// Le + touche le 0 V par des contacts fermés : rien n'est alimenté.
     pub short: bool,
+    /// Temporisations commencées : instant de départ (temps simulé, s).
+    pub timers: HashMap<ComponentId, f64>,
+}
+
+/// Tolérance sur l'échéance d'une temporisation (s) : le pas de calcul
+/// s'arrête dessus, aux arrondis près.
+const TIMER_EPSILON: f64 = 1.0e-9;
+
+/// Contacts d'un relais temporisé basculés ou non à l'instant `now`. `start` :
+/// départ de la temporisation en cours, effacé dès que la bobine change d'état
+/// ou que la durée est écoulée.
+fn timer_output(mode: TimerMode, delay_s: f64, on: bool, was_out: bool, start: &mut Option<f64>, now: f64) -> bool {
+    // La bobine demande l'état que les contacts n'ont pas encore.
+    let waiting = match mode {
+        TimerMode::OnDelay => on && !was_out,
+        TimerMode::OffDelay => !on && was_out,
+    };
+    if waiting && now - *start.get_or_insert(now) < delay_s - TIMER_EPSILON {
+        return was_out;
+    }
+    *start = None;
+    on
 }
 
 /// Contact fermé ou non, d'après les relais et les capteurs actuels.
@@ -140,20 +163,117 @@ fn contact_closed(
 }
 
 /// Résout la logique des contacts ; `previous` donne l'état des relais au
-/// pas précédent (mémoire d'un auto-maintien).
+/// pas précédent (mémoire d'un auto-maintien, temporisations), `now` le temps
+/// simulé (s).
+///
+/// Un relais temporisé réagit après les relais ordinaires : il ne voit que des
+/// états où ils sont stables. Une bobine reprise par un autre contact au même
+/// instant n'est pas coupée, une impulsion fugitive ne la commande pas.
 pub(super) fn solve(
     wiring: &Wiring,
     parts: &[(ComponentId, &Params)],
     sensed: HashSet<ComponentId>,
     previous: &State,
+    now: f64,
 ) -> State {
     let mut relays = previous.relays.clone();
-    let mut state = State::default();
-    for _ in 0..MAX_PASSES {
+    let mut timers = previous.timers.clone();
+    let coils: Vec<_> = parts
+        .iter()
+        .filter_map(|&(id, p)| match *p {
+            Params::TimerCoil { mode, delay_s } => Some((id, mode, delay_s)),
+            _ => None,
+        })
+        .collect();
+    // Une durée non nulle ne laisse à un relais temporisé que deux changements
+    // au même instant : une échéance et une réponse immédiate.
+    let max_rounds = 2 * coils.len() + 1;
+    for round in 0.. {
+        // Relais ordinaires, temporisations tenues : jusqu'à un état déjà vu.
+        // C'est le dernier s'ils sont stables, un plus ancien s'ils battent.
+        let mut history: Vec<(HashSet<ComponentId>, Network)> = Vec::new();
+        let mut cycle = loop {
+            let net = Network::new(wiring, parts, &relays, &sensed);
+            let ordinary = |(id, p): &&(ComponentId, &Params)| match p {
+                Params::RelayCoil => net.energized.contains(id),
+                Params::TimerCoil { .. } => relays.contains(id),
+                _ => false,
+            };
+            let next = parts.iter().filter(ordinary).map(|(id, _)| *id).collect();
+            history.push((std::mem::replace(&mut relays, next), net));
+            if let Some(back) = history.iter().rposition(|(r, _)| *r == relays) {
+                break history.split_off(back);
+            }
+            if history.len() == MAX_PASSES {
+                break history.split_off(MAX_PASSES / 2);
+            }
+        };
+        // Un seul état du cycle en court-circuit suffit : l'alimentation est
+        // coupée, on s'arrête sur cet état, où rien n'est alimenté.
+        if let Some(short) = cycle.iter().position(|(_, net)| net.short) {
+            cycle = vec![cycle.swap_remove(short)];
+        }
+        relays.clone_from(&cycle[0].0);
+        // Réponse des temporisations. Une alimentation qui bat n'est ni une
+        // marche ni une coupure continue.
+        let mut changed = false;
+        if round < max_rounds {
+            for &(id, mode, delay_s) in &coils {
+                let mut seen = cycle.iter().map(|(_, net)| net.energized.contains(&id));
+                let on = match mode {
+                    TimerMode::OnDelay => seen.all(|on| on),
+                    TimerMode::OffDelay => seen.any(|on| on),
+                };
+                let was_out = relays.contains(&id);
+                let mut start = timers.remove(&id);
+                let out = timer_output(mode, delay_s, on, was_out, &mut start, now);
+                timers.extend(start.map(|s| (id, s)));
+                if out != was_out {
+                    changed = true;
+                    if out {
+                        relays.insert(id);
+                    } else {
+                        relays.remove(&id);
+                    }
+                }
+            }
+        }
+        if !changed {
+            // Contacts et bobines de l'état rendu, pas du précédent.
+            let (relays, net) = cycle.swap_remove(0);
+            return State {
+                relays,
+                energized: net.energized,
+                closed: net.closed,
+                sensed,
+                potential: net.potential,
+                short: net.short,
+                timers,
+            };
+        }
+    }
+    unreachable!("la dernière réponse ne change rien")
+}
+
+/// Contacts, bobines alimentées et potentiels pour un état des relais.
+pub(super) struct Network {
+    closed: HashSet<ComponentId>,
+    pub energized: HashSet<ComponentId>,
+    potential: Vec<Potential>,
+    pub short: bool,
+}
+
+impl Network {
+    pub fn new(
+        wiring: &Wiring,
+        parts: &[(ComponentId, &Params)],
+        relays: &HashSet<ComponentId>,
+        sensed: &HashSet<ComponentId>,
+    ) -> Self {
         let mut parent: Vec<usize> = (0..wiring.count).collect();
         let mut closed = HashSet::new();
         for &(id, params) in parts {
-            let Some(true) = contact_closed(id, params, &relays, &sensed) else {
+            let Some(true) = contact_closed(id, params, relays, sensed) else {
                 continue;
             };
             closed.insert(id);
@@ -175,7 +295,10 @@ pub(super) fn solve(
         let mut energized = HashSet::new();
         if !short {
             for &(id, params) in parts {
-                if !matches!(params, Params::RelayCoil | Params::SolenoidCoil { .. } | Params::Lamp) {
+                if !matches!(
+                    params,
+                    Params::RelayCoil | Params::TimerCoil { .. } | Params::SolenoidCoil { .. } | Params::Lamp
+                ) {
                     continue;
                 }
                 let Some((a, b)) = wiring.pair(id, "A1", "A2") else {
@@ -187,11 +310,6 @@ pub(super) fn solve(
                 }
             }
         }
-        let next: HashSet<ComponentId> = parts
-            .iter()
-            .filter(|(id, p)| matches!(p, Params::RelayCoil) && energized.contains(id))
-            .map(|(id, _)| *id)
-            .collect();
         let potential = (0..wiring.count)
             .map(|n| {
                 let r = find(&mut parent, n);
@@ -204,19 +322,11 @@ pub(super) fn solve(
                 }
             })
             .collect();
-        let stable = next == relays;
-        state = State {
-            relays: next.clone(),
-            energized,
+        Network {
             closed,
-            sensed: sensed.clone(),
+            energized,
             potential,
             short,
-        };
-        if stable {
-            break;
         }
-        relays = next;
     }
-    state
 }

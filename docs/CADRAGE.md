@@ -791,7 +791,7 @@ Réglé le 16/12/2026 :
    plusieurs fils), contacts fermés réunis, potentiel + / 0 V / flottant
    par réseau ; une charge (bobine de relais, bobine Y, voyant) est
    alimentée quand ses deux bornes sont l'une au + et l'autre au 0 V ;
-   point fixe sur les relais (32 passes au plus) ; un court-circuit
+   point fixe sur les relais (ou cycle, si un relais bat) ; un court-circuit
    n'alimente rien et s'affiche. Le pressostat a un écart de 5 % (0,2 bar
    au moins). Exemples électropneumatiques 1 à 4 et électrohydraulique 1
    (4/3 Y1/Y2 centré par ressorts, pressostat B1 à 80 bar et voyant H1).
@@ -806,3 +806,16 @@ Réglé le 16/12/2026 :
    Espaces de travail Électrohydraulique et Électropneumatique ajoutés le
    31/12/2026 : le fluide (`Workspace::fluid`) y est séparé de la commande
    électrique (`Workspace::is_electrical`).
+   Relais temporisé (KT) ajouté le 31/12/2026 : au travail ou au repos,
+   durée comptée en temps simulé, pas de calcul arrêté sur l'échéance
+   (durée exacte quel que soit le pas). Une coupure (ou un retour du
+   courant, au repos) avant la fin efface le départ. Un relais
+   temporisé réagit après les relais ordinaires, une fois ceux-ci stables :
+   une bobine reprise au même instant par un relais ordinaire n'est pas
+   coupée ; si K et KT changent ensemble, K agit le premier, et une reprise
+   par un autre KT arrive trop tard (la durée repart). Un relais qui bat sans
+   fin ne termine aucune durée. Électrohydraulique 5 :
+   serrage à 80 bar tenu 3 s, puis retour.
+   Limite connue : en marche, une valeur tapée au clavier s'applique à chaque
+   chiffre. Un seuil de pressostat passe ainsi par « 1 » avant « 100 » et peut
+   enclencher un relais auto-maintenu ; seule la durée d'un KT est protégée.

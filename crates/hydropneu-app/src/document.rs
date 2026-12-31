@@ -84,11 +84,28 @@ pub struct Document {
     /// Réglages des courbes (graphes, zoom, curseurs, couleurs), gardés
     /// d'un essai à l'autre.
     pub curves: crate::curves::CurvesView,
+    /// Durée d'un relais temporisé en cours de saisie.
+    delay_hold: Option<DelayHold>,
     undo: Vec<Circuit>,
     redo: Vec<Circuit>,
 }
 
 const HISTORY: usize = 200;
+
+/// Pendant la frappe, « 10 » passe par « 1 » : le montage suit chaque chiffre,
+/// mais le calcul garde la durée d'avant la saisie, sinon le relais
+/// basculerait pour de bon.
+#[derive(Clone, Copy)]
+struct DelayHold {
+    id: ComponentId,
+    /// Durée d'avant la saisie (s).
+    delay_s: f64,
+    /// Annulations possibles et état « modifié » d'avant la saisie.
+    undo_len: usize,
+    dirty: bool,
+    /// Champ dessiné, avec le focus, depuis la dernière image.
+    drawn: bool,
+}
 
 impl Document {
     pub fn new(circuit: Circuit) -> Self {
@@ -107,8 +124,73 @@ impl Document {
             run: None,
             last_recording: None,
             curves: crate::curves::CurvesView::default(),
+            delay_hold: None,
             undo: Vec::new(),
             redo: Vec::new(),
+        }
+    }
+
+    /// Relais temporisé dont le champ de durée a le focus clavier dans cette
+    /// image ; `before` : montage d'avant cette image.
+    pub fn hold_delay(&mut self, typing: Option<ComponentId>, before: &Circuit) {
+        self.delay_hold = typing.and_then(|id| {
+            if let Some(hold) = self.delay_hold.filter(|h| h.id == id) {
+                return Some(DelayHold { drawn: true, ..hold });
+            }
+            let hydropneu_core::Params::TimerCoil { delay_s, .. } = before.component(id)?.params else {
+                return None;
+            };
+            Some(DelayHold {
+                id,
+                delay_s,
+                undo_len: self.undo.len(),
+                dirty: self.dirty,
+                drawn: true,
+            })
+        });
+    }
+
+    /// Durée (s) que le calcul en cours garde pour ce relais pendant la saisie.
+    pub fn held_delay(&self, id: ComponentId) -> Option<f64> {
+        self.run.as_ref()?;
+        self.delay_hold.filter(|h| h.id == id).map(|h| h.delay_s)
+    }
+
+    /// Échap : la durée d'avant la saisie revient dans le montage, et le point
+    /// d'annulation posé au début de la frappe disparaît.
+    pub fn cancel_delay_edit(&mut self) {
+        let Some(hold) = self.delay_hold.take().filter(|h| h.drawn) else {
+            return;
+        };
+        if let Some(c) = self.circuit.component_mut(hold.id) {
+            if let hydropneu_core::Params::TimerCoil { delay_s, .. } = &mut c.params {
+                *delay_s = hold.delay_s;
+            }
+        }
+        // Le calcul a pu déplacer un distributeur entre-temps : on compte les
+        // points au lieu de comparer les montages.
+        if self.undo.len() == hold.undo_len + 1 {
+            self.undo.pop();
+            self.dirty = hold.dirty;
+        } else {
+            self.drop_empty_checkpoint();
+        }
+    }
+
+    /// Donne au calcul la durée tenue, à appeler avant de l'avancer.
+    pub fn apply_delay_hold(&mut self) {
+        if let Some(run) = &mut self.run {
+            let hold = self.delay_hold.filter(|h| h.drawn);
+            run.engine.hold_delay(hold.map(|h| (h.id, h.delay_s)));
+        }
+    }
+
+    /// Nouvelle image : la durée n'est plus tenue si son champ n'est pas
+    /// redessiné.
+    pub fn expire_delay_hold(&mut self) {
+        self.delay_hold = self.delay_hold.filter(|h| h.drawn);
+        if let Some(h) = &mut self.delay_hold {
+            h.drawn = false;
         }
     }
 

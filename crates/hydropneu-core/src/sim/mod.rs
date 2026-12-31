@@ -162,6 +162,8 @@ pub struct Simulation {
     /// Partie commande électrique : bornes réunies par les fils, et état.
     wiring: elec::Wiring,
     elec: elec::State,
+    /// Durée tenue pendant sa saisie (relais temporisé, s).
+    held_delay: Option<(ComponentId, f64)>,
 }
 
 struct UnionFind(Vec<usize>);
@@ -516,6 +518,7 @@ impl Simulation {
             connections: circuit.connections.len(),
             wiring: elec::Wiring::new(circuit),
             elec: elec::State::default(),
+            held_delay: None,
         };
         sim.refresh(circuit);
         sim.record_flows();
@@ -538,6 +541,11 @@ impl Simulation {
             if let Some(c) = circuit.component(el.id) {
                 el.params = c.params.clone();
             }
+            if let (Params::TimerCoil { delay_s, .. }, Some((id, held))) = (&mut el.params, self.held_delay) {
+                if id == el.id {
+                    *delay_s = held;
+                }
+            }
             el.loads.clear();
             for c in &circuit.components {
                 match &c.params {
@@ -548,6 +556,12 @@ impl Simulation {
             let rpm = el.driver.and_then(|m| self.motors.get(&m));
             el.speed = rpm.map_or(0.0, |n| rpm_to_rad_s(*n));
         }
+    }
+
+    /// Durée (s) que le calcul garde pour un relais temporisé, à la place de
+    /// celle du montage, tant qu'on la saisit.
+    pub fn hold_delay(&mut self, held: Option<(ComponentId, f64)>) {
+        self.held_delay = held;
     }
 
     pub fn time(&self) -> f64 {
@@ -571,7 +585,7 @@ impl Simulation {
         let end = self.time + dt;
         while self.time < end - 1.0e-12 {
             self.switch_valves();
-            let h = self.h.min(end - self.time).min(self.laws.h_max);
+            let h = self.h.min(end - self.time).min(self.laws.h_max).min(self.next_timer());
             match self.step(h) {
                 Some(iterations) => {
                     self.time += h;
@@ -634,7 +648,7 @@ impl Simulation {
             .filter(|e| e.params.kind().family() == crate::catalog::Family::Electrical)
             .map(|e| (e.id, &e.params))
             .collect();
-        self.elec = elec::solve(&self.wiring, &parts, sensed, &self.elec);
+        self.elec = elec::solve(&self.wiring, &parts, sensed, &self.elec, self.time);
     }
 
     /// Manœuvre les distributeurs pilotés, à galet ou à électroaimant d'après
@@ -1357,6 +1371,26 @@ impl Simulation {
     /// Bobine (relais, distributeur) ou voyant alimenté.
     pub fn energized(&self, id: ComponentId) -> bool {
         self.elec.energized.contains(&id)
+    }
+
+    /// Temps restant d'une temporisation en cours (s) ; `None` si le relais
+    /// n'attend rien.
+    pub fn timer_remaining_s(&self, id: ComponentId) -> Option<f64> {
+        let start = *self.elec.timers.get(&id)?;
+        let el = self.elements.iter().find(|e| e.id == id)?;
+        let Params::TimerCoil { delay_s, .. } = el.params else {
+            return None;
+        };
+        Some(start + delay_s - self.time).filter(|t| *t > 1.0e-9)
+    }
+
+    /// Temps jusqu'à la prochaine échéance de temporisation (s) : le pas de
+    /// calcul ne la dépasse pas.
+    fn next_timer(&self) -> f64 {
+        let timers = self.elec.timers.keys();
+        timers
+            .filter_map(|id| self.timer_remaining_s(*id))
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// Contact fermé (bouton, contact de relais, capteur).
