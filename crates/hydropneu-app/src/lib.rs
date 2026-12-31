@@ -185,6 +185,12 @@ impl HydroPneuApp {
             }
         }
         let mut actions = Vec::new();
+        // Avant `keyboard`, qui désélectionne le composant.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if let Some(doc) = self.docs.get_mut(self.active) {
+                doc.cancel_delay_edit();
+            }
+        }
         self.keyboard(ctx, &mut actions);
         self.receive_files(ctx);
         if let Some(doc) = self.docs.get_mut(self.active) {
@@ -2121,6 +2127,7 @@ mod tests {
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum End {
             Enter,
+            Escape,
             Tree,
             Tab,
             Hidden,
@@ -2151,6 +2158,7 @@ mod tests {
             };
             let kt1 = c.add(timer(delay), GridPos::new(12, 0));
             let kt2 = c.add(timer(7.0), GridPos::new(24, 0));
+            c.add(ComponentKind::ManualSwitch.default_params(), GridPos::new(36, 0));
             for (a, b) in [("+", "A1"), ("0V", "A2")] {
                 c.connect(PortRef::new(g0, a), PortRef::new(kt1, b), vec![]).unwrap();
             }
@@ -2168,7 +2176,7 @@ mod tests {
             run.advance(&mut doc.circuit, s).unwrap();
             run.engine.timer_remaining_s(id)
         };
-        for end in [End::Enter, End::Tree, End::Tab, End::Hidden] {
+        for end in [End::Enter, End::Escape, End::Tree, End::Tab, End::Hidden] {
             let ctx = egui::Context::default();
             let mut app = HydroPneuApp::new();
             let (doc, kt1, kt2) = build(3.0);
@@ -2190,21 +2198,27 @@ mod tests {
                 frame(app, &ctx, vec![button(at, false)]);
                 frame(app, &ctx, vec![]);
             };
+            let note = "Le relais garde 3 s jusqu'à la fin de la saisie.";
+            assert!(place(&|t| t == note).is_none());
             let list: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
             let field = place(&|t| t.starts_with("3") && t.ends_with(" s") && !t.contains("KT"));
             click(&mut app, field.unwrap_or_else(|| panic!("champ : {list:?}")));
             for (t, typed) in [("1", 1.0), ("0", 10.0)] {
                 frame(&mut app, &ctx, vec![Event::Text(t.to_owned())]);
-                frame(&mut app, &ctx, vec![]);
+                let texts = frame(&mut app, &ctx, vec![]);
+                assert!(texts.iter().any(|(t, _)| t == note), "{end:?} : note absente");
                 // Le montage suit la frappe, le calcul garde 3 s.
                 assert_eq!(delay(&app, 0, kt1), typed, "{end:?}");
                 let left = after(&mut app, 0.25, kt1).expect("KT1 a basculé pendant la frappe");
                 assert!(left <= 0.75 + 1e-6, "{end:?} : reste {left} s");
             }
             match end {
-                End::Enter => {
+                End::Enter | End::Escape => {
+                    // Le calcul peut changer le montage pendant la frappe
+                    // (case d'un distributeur) : pas une étape à annuler.
+                    app.docs[0].circuit.components.last_mut().unwrap().params.set_cell(0);
                     let enter = Event::Key {
-                        key: Key::Enter,
+                        key: if end == End::Enter { Key::Enter } else { Key::Escape },
                         physical_key: None,
                         pressed: true,
                         repeat: false,
@@ -2231,17 +2245,22 @@ mod tests {
                 }
             }
             for _ in 0..3 {
-                frame(&mut app, &ctx, vec![]);
+                let texts = frame(&mut app, &ctx, vec![]);
+                assert!(texts.iter().all(|(t, _)| t != note), "{end:?} : note restée");
             }
-            assert_eq!(delay(&app, 0, kt1), 10.0, "{end:?}");
+            // Échap abandonne la saisie, sans trace.
+            let kept = end != End::Escape;
+            let expected = if kept { 10.0 } else { 3.0 };
+            assert_eq!(delay(&app, 0, kt1), expected, "{end:?}");
+            assert_eq!((app.docs[0].can_undo(), app.docs[0].dirty), (kept, kept), "{end:?}");
             assert_eq!(
                 (delay(&app, 0, kt2), delay(&app, 1, kt1), delay(&app, 1, kt2)),
                 (7.0, 4.0, 7.0),
                 "{end:?}"
             );
-            // 2,75 s comptées sur 10.
+            // 2,75 s comptées sur 10 (ou 3).
             let left = after(&mut app, 0.25, kt1).unwrap();
-            assert!((left - 7.25).abs() < 1e-6, "{end:?} : reste {left} s");
+            assert!((left - (expected - 2.75)).abs() < 1e-6, "{end:?} : reste {left} s");
         }
     }
 

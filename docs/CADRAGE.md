@@ -816,3 +816,6 @@ Réglé le 16/12/2026 :
    par un autre KT arrive trop tard (la durée repart). Un relais qui bat sans
    fin ne termine aucune durée. Électrohydraulique 5 :
    serrage à 80 bar tenu 3 s, puis retour.
+   Limite connue : en marche, une valeur tapée au clavier s'applique à chaque
+   chiffre. Un seuil de pressostat passe ainsi par « 1 » avant « 100 » et peut
+   enclencher un relais auto-maintenu ; seule la durée d'un KT est protégée.

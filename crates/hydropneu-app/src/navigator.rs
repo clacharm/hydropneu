@@ -515,6 +515,7 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     let mut started = false;
     // Durée d'un relais temporisé en cours de saisie au clavier.
     let mut typing = false;
+    let held = doc.held_delay(id);
     // Vérins qui peuvent actionner un galet.
     let cylinders: Vec<(ComponentId, String)> = doc
         .circuit
@@ -633,6 +634,13 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
                         ui.end_row();
                     }
                 });
+            if let (true, Some(delay_s)) = (typing, held) {
+                let delay = hydropneu_symbols::delay_text(delay_s);
+                ui.label(dim(
+                    pal,
+                    format!("Le relais garde {delay} s jusqu'à la fin de la saisie."),
+                ));
+            }
         }
         if let Params::VariablePump { compensated, .. } = &mut comp.params {
             edited |= ui

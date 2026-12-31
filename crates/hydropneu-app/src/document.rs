@@ -100,6 +100,9 @@ struct DelayHold {
     id: ComponentId,
     /// Durée d'avant la saisie (s).
     delay_s: f64,
+    /// Annulations possibles et état « modifié » d'avant la saisie.
+    undo_len: usize,
+    dirty: bool,
     /// Champ dessiné, avec le focus, depuis la dernière image.
     drawn: bool,
 }
@@ -131,17 +134,47 @@ impl Document {
     /// image ; `before` : montage d'avant cette image.
     pub fn hold_delay(&mut self, typing: Option<ComponentId>, before: &Circuit) {
         self.delay_hold = typing.and_then(|id| {
-            let delay_s = match (self.delay_hold, &before.component(id)?.params) {
-                (Some(hold), _) if hold.id == id => hold.delay_s,
-                (_, hydropneu_core::Params::TimerCoil { delay_s, .. }) => *delay_s,
-                _ => return None,
+            if let Some(hold) = self.delay_hold.filter(|h| h.id == id) {
+                return Some(DelayHold { drawn: true, ..hold });
+            }
+            let hydropneu_core::Params::TimerCoil { delay_s, .. } = before.component(id)?.params else {
+                return None;
             };
             Some(DelayHold {
                 id,
                 delay_s,
+                undo_len: self.undo.len(),
+                dirty: self.dirty,
                 drawn: true,
             })
         });
+    }
+
+    /// Durée (s) que le calcul en cours garde pour ce relais pendant la saisie.
+    pub fn held_delay(&self, id: ComponentId) -> Option<f64> {
+        self.run.as_ref()?;
+        self.delay_hold.filter(|h| h.id == id).map(|h| h.delay_s)
+    }
+
+    /// Échap : la durée d'avant la saisie revient dans le montage, et le point
+    /// d'annulation posé au début de la frappe disparaît.
+    pub fn cancel_delay_edit(&mut self) {
+        let Some(hold) = self.delay_hold.take().filter(|h| h.drawn) else {
+            return;
+        };
+        if let Some(c) = self.circuit.component_mut(hold.id) {
+            if let hydropneu_core::Params::TimerCoil { delay_s, .. } = &mut c.params {
+                *delay_s = hold.delay_s;
+            }
+        }
+        // Le calcul a pu déplacer un distributeur entre-temps : on compte les
+        // points au lieu de comparer les montages.
+        if self.undo.len() == hold.undo_len + 1 {
+            self.undo.pop();
+            self.dirty = hold.dirty;
+        } else {
+            self.drop_empty_checkpoint();
+        }
     }
 
     /// Donne au calcul la durée tenue, à appeler avant de l'avancer.
