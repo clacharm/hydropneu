@@ -27,6 +27,9 @@ pub enum FormatError {
     Json(serde_json::Error),
     WrongModule(String),
     TooRecent(u32),
+    /// Montage HYDROPNEU bien formé, mais avec un élément que ce logiciel ne
+    /// connaît pas.
+    Unknown(serde_json::Error),
     /// Espace de travail que ce logiciel ne connaît pas.
     UnknownWorkspace(String),
 }
@@ -39,6 +42,10 @@ impl fmt::Display for FormatError {
             FormatError::TooRecent(v) => write!(
                 f,
                 "fichier en version {v}, plus récente que ce logiciel (version {VERSION}) : mettre à jour HYDROPNEU"
+            ),
+            FormatError::Unknown(e) => write!(
+                f,
+                "montage qui contient un élément inconnu de ce logiciel, sans doute d'une version plus récente : mettre à jour HYDROPNEU ({e})"
             ),
             FormatError::UnknownWorkspace(w) => write!(
                 f,
@@ -94,6 +101,7 @@ fn explain(text: &str, error: serde_json::Error) -> FormatError {
     let workspace = &v["circuit"]["workspace"];
     match workspace.as_str() {
         Some(w) if Workspace::deserialize(workspace).is_err() => FormatError::UnknownWorkspace(w.to_owned()),
+        _ if v["module"] == MODULE => FormatError::Unknown(error),
         _ => error.into(),
     }
 }
@@ -186,6 +194,14 @@ mod tests {
         assert!(matches!(from_str(&newer), Err(FormatError::TooRecent(2))));
         let other = text.replace("\"hydropneu\"", "\"elen\"");
         assert!(matches!(from_str(&other), Err(FormatError::WrongModule(m)) if m == "elen"));
+    }
+
+    #[test]
+    fn an_unknown_component_is_not_called_damaged() {
+        let text = to_string(&montage1()).unwrap().replace("fixed_pump", "servo_pump");
+        let e = from_str(&text).unwrap_err();
+        assert!(matches!(e, FormatError::Unknown(_)), "{e}");
+        assert!(e.to_string().contains("servo_pump"), "{e}");
     }
 
     #[test]

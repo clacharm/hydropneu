@@ -87,6 +87,8 @@ pub struct HydroPneuApp {
     ribbon_open: bool,
     /// Largeur du ruban à la dernière image.
     ribbon_width: f32,
+    /// Espace de travail que suit l'onglet du ruban.
+    ribbon_workspace: Workspace,
     query: String,
     status: String,
     untitled: u32,
@@ -125,6 +127,7 @@ impl HydroPneuApp {
             tab: RibbonTab::Schema,
             ribbon_open: true,
             ribbon_width: 0.0,
+            ribbon_workspace: Workspace::default(),
             query: String::new(),
             status: "Montage 1 ouvert : cliquer une case du distributeur pour le manœuvrer.".to_owned(),
             untitled: 0,
@@ -214,6 +217,7 @@ impl HydroPneuApp {
                     };
                     let before = self.tab;
                     self.ribbon_width = ui.available_width();
+                    self.follow_workspace(workspace);
                     if let Some(a) = ribbon::show(
                         ui,
                         &pal,
@@ -568,6 +572,24 @@ impl HydroPneuApp {
         }
     }
 
+    /// Ouvre l'onglet qui met les composants de cet espace sous la main.
+    fn enter_workspace(&mut self, w: Workspace) {
+        self.ribbon_workspace = w;
+        self.tab = ribbon::home_tab(w, self.ribbon_width);
+    }
+
+    /// Le montage affiché a pu changer d'espace (fichier ouvert, autre onglet,
+    /// nouveau montage, annulation) : l'onglet des composants suit en entrant
+    /// dans un espace électrique ou en le quittant. Ailleurs, rien ne bouge.
+    fn follow_workspace(&mut self, w: Workspace) {
+        let electrical = w.is_electrical() || self.ribbon_workspace.is_electrical();
+        let components = matches!(self.tab, RibbonTab::Schema | RibbonTab::Electrical);
+        if w != self.ribbon_workspace && electrical && components {
+            self.enter_workspace(w);
+        }
+        self.ribbon_workspace = w;
+    }
+
     fn sim_status(&self) -> simulation::Status {
         self.docs.get(self.active).and_then(|d| d.run.as_ref()).map_or(
             simulation::Status {
@@ -705,7 +727,13 @@ impl HydroPneuApp {
                 return;
             }
             Action::SetWorkspace(w) => {
-                if let Some(doc) = self.docs.get_mut(self.active) {
+                let Some(doc) = self.docs.get_mut(self.active) else {
+                    self.status = "Ouvrir ou créer d'abord un montage : l'espace de travail est le sien.".to_owned();
+                    return;
+                };
+                if doc.circuit.workspace != w {
+                    // Enregistré avec le montage, comme le reste.
+                    doc.checkpoint();
                     doc.circuit.workspace = w;
                 }
                 self.status = match w {
@@ -719,7 +747,7 @@ impl HydroPneuApp {
                     }
                 }
                 .to_owned();
-                self.tab = ribbon::home_tab(w, self.ribbon_width);
+                self.enter_workspace(w);
                 return;
             }
             Action::NewDocument => {
@@ -732,7 +760,7 @@ impl HydroPneuApp {
             }
             Action::OpenExample(e) => {
                 let circuit = e.build();
-                self.tab = ribbon::home_tab(circuit.workspace, self.ribbon_width);
+                self.enter_workspace(circuit.workspace);
                 self.docs.push(Document::new(circuit));
                 self.active = self.docs.len() - 1;
                 self.status = format!("Exemple ouvert : {}.", e.label());
@@ -2056,6 +2084,80 @@ mod tests {
             };
             assert_eq!(app.tab, tab, "{e:?}");
         }
+    }
+
+    /// Fichier électrique ouvert, autre montage, nouveau montage : l'onglet du
+    /// ruban suit ; entre deux espaces sans électricité, il ne bouge pas.
+    #[test]
+    fn the_ribbon_follows_the_workspace_of_the_document() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        run_frame(&mut app, &ctx);
+        let text = hydropneu_format::to_string(&examples::electrohydraulique1()).unwrap();
+        app.open_picked(files::Picked {
+            name: "presse.hpn".to_owned(),
+            bytes: text.into_bytes(),
+            path: None,
+        });
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Electrical, "fichier électrique");
+        app.active = 0;
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Schema, "retour au montage hydraulique");
+        app.active = 1;
+        run_frame(&mut app, &ctx);
+        // Un onglet choisi à la main reste, et les mesures ne sont pas quittées.
+        app.tab = RibbonTab::Schema;
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Schema);
+        app.tab = RibbonTab::Measures;
+        app.active = 0;
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Measures);
+        app.active = 1;
+        app.tab = RibbonTab::Electrical;
+        run_frame(&mut app, &ctx);
+        app.run(Action::NewDocument, &ctx);
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Schema, "nouveau montage, hydraulique");
+        app.tab = RibbonTab::Electrical;
+        app.docs.push(Document::new(examples::pneumatique1()));
+        app.active = app.docs.len() - 1;
+        run_frame(&mut app, &ctx);
+        assert_eq!(app.tab, RibbonTab::Electrical, "hydraulique vers pneumatique");
+    }
+
+    /// L'espace est enregistré avec le montage : le changer se voit et s'annule.
+    #[test]
+    fn changing_the_workspace_can_be_undone() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::SetWorkspace(Workspace::Hydraulic), &ctx);
+        assert!(!app.docs[0].dirty && !app.docs[0].can_undo(), "même espace");
+        app.run(Action::SetWorkspace(Workspace::ElectroHydraulic), &ctx);
+        assert!(app.docs[0].dirty);
+        app.run(Action::Insert(ComponentKind::Valve43), &ctx);
+        app.run(Action::Undo, &ctx);
+        assert_eq!(app.docs[0].circuit.workspace, Workspace::ElectroHydraulic);
+        app.run(Action::Undo, &ctx);
+        assert_eq!(app.docs[0].circuit.workspace, Workspace::Hydraulic);
+        app.docs.clear();
+        app.run(Action::SetWorkspace(Workspace::Pneumatic), &ctx);
+        assert!(app.status.contains("montage"), "{}", app.status);
+    }
+
+    /// Les propriétés nomment la commande à électroaimants et la bobine.
+    #[test]
+    fn solenoid_valves_are_described() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        app.run(Action::SetWorkspace(Workspace::ElectroPneumatic), &ctx);
+        app.run(Action::Insert(ComponentKind::PneuValve52), &ctx);
+        let texts = drawn_texts(&mut app, &ctx);
+        let has = |s: &str| texts.iter().any(|(t, _)| t.starts_with(s));
+        assert!(has("électroaimant, rappel par ressort"));
+        assert!(has("Électroaimant : il suit la bobine"));
+        assert!(!has("personnalisée"));
     }
 
     #[test]

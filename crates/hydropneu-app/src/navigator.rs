@@ -535,8 +535,17 @@ fn properties(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Option<Action> 
     // Bobine affectée à un distributeur : sa commande de ce côté devient un
     // électroaimant.
     let mut coil_on: Option<(ComponentId, hydropneu_core::CoilSide)> = None;
+    let electrical = doc.circuit.workspace.is_electrical();
     if let Some(comp) = doc.circuit.component_mut(id) {
-        valve_ui(ui, pal, &mut comp.params, &cylinders, &mut edited, &mut changed);
+        valve_ui(
+            ui,
+            pal,
+            &mut comp.params,
+            &cylinders,
+            electrical,
+            &mut edited,
+            &mut changed,
+        );
         elec_ui(
             ui,
             pal,
@@ -948,6 +957,7 @@ fn valve_ui(
     pal: &Palette,
     params: &mut Params,
     cylinders: &[(ComponentId, String)],
+    electrical: bool,
     edited: &mut bool,
     moved: &mut bool,
 ) {
@@ -1035,20 +1045,35 @@ fn valve_ui(
         _ => return,
     }
     section(ui, pal, "Commande type");
+    // Électroaimants : proposés dans un espace électrique, nommés partout.
+    let solenoids = hydropneu_core::Controls::solenoids(three);
+    let has_solenoids = params.controls() == Some(&solenoids);
+    let solenoid_label = if three {
+        "électroaimants, centrage par ressorts"
+    } else {
+        "électroaimant, rappel par ressort"
+    };
     let mut chosen = None;
     egui::ComboBox::from_id_salt("hp_commande_type")
         .width(ui.available_width().min(280.0))
-        .selected_text(preset.map_or("personnalisée", |p| p.label(three)))
+        .selected_text(match preset {
+            Some(p) => p.label(three),
+            None if has_solenoids => solenoid_label,
+            None => "personnalisée",
+        })
         .show_ui(ui, |ui| {
+            if (electrical || has_solenoids) && ui.selectable_label(has_solenoids, solenoid_label).clicked() {
+                chosen = Some(solenoids);
+            }
             for &p in presets {
                 if ui.selectable_label(preset == Some(p), p.label(three)).clicked() {
-                    chosen = Some(p);
+                    chosen = Some(p.controls(three));
                 }
             }
         });
-    if let Some(p) = chosen {
+    if let Some(c) = chosen {
         if let Some(controls) = params.controls_mut() {
-            *controls = p.controls(three);
+            *controls = c;
             *edited = true;
         }
         // Un tiroir à ressort part de sa case de repos.
@@ -1056,11 +1081,25 @@ fn valve_ui(
             *moved |= params.set_cell(rest);
         }
     }
+    if params
+        .controls()
+        .is_some_and(|c| [c.left, c.right].iter().any(|s| s.command == Command::Solenoid))
+    {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Électroaimant : il suit la bobine d'électrovanne qui désigne ce distributeur \
+                 (propriétés de la bobine).",
+            )
+            .size(12.0)
+            .color(pal.text_dim),
+        );
+    }
     if params.is_automatic() {
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "Pilotage ou galet : pendant la simulation, le calcul manœuvre ce distributeur \
+                "Électroaimant, pilotage ou galet : pendant la simulation, le calcul manœuvre ce distributeur \
                  d'après ses signaux. Sans signal ni ressort, il garde sa position (mémoire) : \
                  un clic sur une case la change alors (commande manuelle auxiliaire).",
             )
