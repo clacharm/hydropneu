@@ -1216,7 +1216,7 @@ pub fn electrohydraulique5() -> Circuit {
     ] {
         c.connect(a, b, way).expect("électrohydraulique 5");
     }
-    let ladder = Ladder::new(&mut c, 112, -40);
+    let ladder = Ladder::new(&mut c, 118, -40);
     let timer = c.add(
         Params::TimerCoil {
             mode: TimerMode::OnDelay,
@@ -1224,32 +1224,32 @@ pub fn electrohydraulique5() -> Circuit {
         },
         g(46, -4),
     );
-    let k1 = c.add(Params::RelayCoil, g(78, -4));
+    let k1 = c.add(Params::RelayCoil, g(84, -4));
     let advancing = contact(&mut c, g(46, -14), k1, true);
     ladder.column(&mut c, 46, &[b1, advancing], timer);
     // K2 : recul, appelé par KT1, relâché tige rentrée.
-    let k2 = c.add(Params::RelayCoil, g(60, -4));
-    let elapsed = contact(&mut c, g(60, -24), timer, true);
-    let b2 = limit(&mut c, g(60, -14), cylinder, false, false);
-    ladder.column(&mut c, 60, &[elapsed, b2], k2);
-    let hold = contact(&mut c, g(66, -24), k2, true);
-    ladder.plus(&mut c, p(hold, "1"), 66);
-    wires(&mut c, vec![(p(hold, "2"), p(b2, "1"), vec![g(66, -19), g(60, -19)])]);
+    let k2 = c.add(Params::RelayCoil, g(66, -4));
+    let elapsed = contact(&mut c, g(66, -24), timer, true);
+    let b2 = limit(&mut c, g(66, -14), cylinder, false, false);
+    ladder.column(&mut c, 66, &[elapsed, b2], k2);
+    let hold = contact(&mut c, g(72, -24), k2, true);
+    ladder.plus(&mut c, p(hold, "1"), 72);
+    wires(&mut c, vec![(p(hold, "2"), p(b2, "1"), vec![g(72, -19), g(66, -19)])]);
     // K1 : avance et serrage.
-    let stop = button(&mut c, g(78, -34), false);
-    let start = button(&mut c, g(78, -24), true);
-    let not_back = contact(&mut c, g(78, -14), k2, false);
-    ladder.column(&mut c, 78, &[stop, start, not_back], k1);
-    let hold = contact(&mut c, g(84, -24), k1, true);
+    let stop = button(&mut c, g(84, -34), false);
+    let start = button(&mut c, g(84, -24), true);
+    let not_back = contact(&mut c, g(84, -14), k2, false);
+    ladder.column(&mut c, 84, &[stop, start, not_back], k1);
+    let hold = contact(&mut c, g(90, -24), k1, true);
     wires(
         &mut c,
         vec![
-            (p(stop, "2"), p(hold, "1"), vec![g(78, -29), g(84, -29)]),
-            (p(hold, "2"), p(not_back, "1"), vec![g(84, -19), g(78, -19)]),
+            (p(stop, "2"), p(hold, "1"), vec![g(84, -29), g(90, -29)]),
+            (p(hold, "2"), p(not_back, "1"), vec![g(90, -19), g(84, -19)]),
         ],
     );
-    let [y1, y2] = two_coils(&mut c, valve, 94, 104);
-    for (x, relay, y) in [(94, k1, y1), (104, k2, y2)] {
+    let [y1, y2] = two_coils(&mut c, valve, 100, 110);
+    for (x, relay, y) in [(100, k1, y1), (110, k2, y2)] {
         let on = contact(&mut c, g(x, -14), relay, true);
         ladder.column(&mut c, x, &[on], y);
     }

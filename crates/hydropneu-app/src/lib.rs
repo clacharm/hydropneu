@@ -1653,6 +1653,9 @@ mod tests {
             let run = doc.run.as_mut().unwrap();
             run.advance(&mut doc.circuit, t.parse().unwrap_or(1.0)).unwrap();
             run.running = false;
+            // Relais temporisé sélectionné, s'il y en a un.
+            let mut all = doc.circuit.components.iter();
+            doc.selection = all.find(|c| c.kind() == ComponentKind::TimerCoil).map(|c| c.id);
             app.curves_open = false;
         }
         // Courbes en plein écran : vitesse avec la position, calculs entre A et B.
