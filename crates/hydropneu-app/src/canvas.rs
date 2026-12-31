@@ -1109,7 +1109,7 @@ mod tests {
     /// La marque de temporisation, à gauche de la lame, fait partie du contact.
     #[test]
     fn a_click_on_the_delay_mark_selects_the_contact() {
-        let mut c = Circuit::new("temporisé");
+        let mut c = hydropneu_core::Circuit::new("temporisé");
         let timer = c.add(ComponentKind::TimerCoil.default_params(), GridPos::new(0, 0));
         let relay = c.add(Params::RelayCoil, GridPos::new(20, 0));
         for (k, wanted) in [(timer, true), (relay, false)] {
