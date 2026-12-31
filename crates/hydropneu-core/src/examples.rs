@@ -672,7 +672,7 @@ fn wires(c: &mut Circuit, links: Vec<(PortRef, PortRef, Vec<GridPos>)>) {
 /// [`pneumatique1`] (vitesse réglée à l'échappement), 5/2 à électroaimant
 /// Y1 et rappel par ressort. Rend (vérin, distributeur).
 fn electro_axis(c: &mut Circuit) -> (ComponentId, ComponentId) {
-    c.workspace = Workspace::Pneumatic;
+    c.workspace = Workspace::ElectroPneumatic;
     let (cylinder, valve) = axis(c, 0);
     if let Some(ctl) = c.component_mut(valve).and_then(|v| v.params.controls_mut()) {
         *ctl = Controls {
@@ -856,6 +856,7 @@ pub fn electropneumatique4() -> Circuit {
 /// reste allumé jusqu'à la rentrée.
 pub fn electrohydraulique1() -> Circuit {
     let mut c = Circuit::new("Électrohydraulique 1");
+    c.workspace = Workspace::ElectroHydraulic;
     let cylinder = c.add(K::DoubleActingCylinder.default_params(), g(0, -22));
     let tee = power_unit(&mut c, K::FixedPump.default_params());
     let valve = valve43(&mut c, tee, ValveCenter::Tandem);
@@ -1009,6 +1010,7 @@ fn solenoid_axis(c: &mut Circuit, tee: ComponentId, center: ValveCenter) -> (Com
 /// pompe à la bâche.
 pub fn electrohydraulique2() -> Circuit {
     let mut c = Circuit::new("Électrohydraulique 2");
+    c.workspace = Workspace::ElectroHydraulic;
     let tee = power_unit(&mut c, K::FixedPump.default_params());
     let (cylinder, valve) = solenoid_axis(&mut c, tee, ValveCenter::Tandem);
     c.connect(p(valve, "A"), p(cylinder, "cap"), vec![g(18, -15)])
@@ -1058,6 +1060,7 @@ pub fn electrohydraulique2() -> Circuit {
 /// position. S1 arrête l'avance.
 pub fn electrohydraulique3() -> Circuit {
     let mut c = Circuit::new("Électrohydraulique 3");
+    c.workspace = Workspace::ElectroHydraulic;
     let tee = power_unit(&mut c, K::FixedPump.default_params());
     let (cylinder, valve) = solenoid_axis(&mut c, tee, ValveCenter::Tandem);
     let law = LoadLaw::Stop {
@@ -1122,6 +1125,7 @@ pub fn electrohydraulique3() -> Circuit {
 /// branche de l'autre : Y1 et Y2 ne sont jamais alimentées ensemble.
 pub fn electrohydraulique4() -> Circuit {
     let mut c = Circuit::new("Électrohydraulique 4");
+    c.workspace = Workspace::ElectroHydraulic;
     let tee = power_unit(&mut c, K::FixedPump.default_params());
     let relief_line = c.connections.len() - 2;
     let tee_unload = c
@@ -1193,6 +1197,23 @@ mod tests {
         }
         let c = pneumatique3();
         assert_eq!(c.components.iter().filter(|x| x.params.cam().is_some()).count(), 2);
+    }
+
+    /// Un exemple s'ouvre dans l'espace que dit son nom, et cet espace propose
+    /// tous ses composants.
+    #[test]
+    fn every_example_has_its_workspace() {
+        for e in Example::ALL {
+            let c = e.build();
+            let first = e.label().split_whitespace().next().unwrap();
+            assert_eq!(c.workspace.label(), first, "{e:?}");
+            let electrical = c
+                .components
+                .iter()
+                .any(|x| x.kind().family() == crate::catalog::Family::Electrical);
+            assert_eq!(c.workspace.is_electrical(), electrical, "{e:?}");
+            assert!(c.components.iter().all(|x| x.kind().in_workspace(c.workspace)), "{e:?}");
+        }
     }
 
     #[test]

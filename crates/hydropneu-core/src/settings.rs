@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{Field, Workspace};
+use crate::catalog::{Field, WorkFluid, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -156,7 +156,7 @@ impl Settings {
 
     /// Réglages d'un espace de travail, par groupe, avec leurs bornes.
     pub fn groups_mut(&mut self, workspace: Workspace) -> Vec<SettingsGroup<'_>> {
-        if workspace == Workspace::Pneumatic {
+        if workspace.fluid() == WorkFluid::Air {
             let a = &mut self.air;
             return vec![
                 SettingsGroup {
@@ -383,6 +383,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Les espaces électriques ont les réglages de leur fluide, à l'identique.
+    #[test]
+    fn electrical_workspaces_keep_the_settings_of_their_fluid() {
+        let list = |w| {
+            let mut s = Settings::default();
+            let groups = s.groups_mut(w).into_iter();
+            let fields = groups.flat_map(|g| g.fields.into_iter().map(move |f| (g.title, f.label, *f.value)));
+            fields.collect::<Vec<_>>()
+        };
+        assert_eq!(list(Workspace::ElectroHydraulic), list(Workspace::Hydraulic));
+        assert_eq!(list(Workspace::ElectroPneumatic), list(Workspace::Pneumatic));
+        assert_ne!(list(Workspace::Hydraulic), list(Workspace::Pneumatic));
     }
 
     #[test]

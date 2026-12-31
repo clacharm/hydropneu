@@ -38,14 +38,19 @@ fn tree(ui: &mut Ui, pal: &Palette, doc: &mut Document) {
     CollapsingHeader::new("⚙  Réglages du document")
         .id_salt("hp_reglages")
         .default_open(true)
-        .show(ui, |ui| match doc.circuit.workspace {
-            hydropneu_core::Workspace::Hydraulic => {
-                ui.label("Fluide : huile hydraulique HLP 46");
-                ui.label("Unités : bar, L/min, mm");
+        .show(ui, |ui| {
+            match doc.circuit.workspace.fluid() {
+                hydropneu_core::WorkFluid::Oil => {
+                    ui.label("Fluide : huile hydraulique HLP 46");
+                    ui.label("Unités : bar, L/min, mm");
+                }
+                hydropneu_core::WorkFluid::Air => {
+                    ui.label("Fluide : air comprimé (20 °C)");
+                    ui.label("Unités : bar relatifs, L/min normaux, mm");
+                }
             }
-            hydropneu_core::Workspace::Pneumatic => {
-                ui.label("Fluide : air comprimé (20 °C)");
-                ui.label("Unités : bar relatifs, L/min normaux, mm");
+            if doc.circuit.workspace.is_electrical() {
+                ui.label("Commande : 24 V continu");
             }
         });
     CollapsingHeader::new(format!("⊞  Composants ({})", doc.circuit.components.len()))

@@ -70,28 +70,65 @@ pub enum ComponentKind {
     Lamp,
 }
 
+/// Fluide d'un espace de travail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkFluid {
+    Oil,
+    Air,
+}
+
 /// Espace de travail : le catalogue que propose le ruban. Un montage garde le
-/// sien (champ `workspace` du `.hpn`).
+/// sien (champ `workspace` du `.hpn`). Deux questions séparées : quel fluide
+/// ([`Workspace::fluid`] : réglages, couleurs, calcul) et y a-t-il une
+/// commande électrique ([`Workspace::is_electrical`] : ruban, distributeurs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Workspace {
     #[default]
     Hydraulic,
     Pneumatic,
+    /// Huile, distributeurs à électroaimants.
+    ElectroHydraulic,
+    /// Air, distributeurs à électroaimants.
+    ElectroPneumatic,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 2] = [Workspace::Hydraulic, Workspace::Pneumatic];
+    pub const ALL: [Workspace; 4] = [
+        Workspace::Hydraulic,
+        Workspace::Pneumatic,
+        Workspace::ElectroHydraulic,
+        Workspace::ElectroPneumatic,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Workspace::Hydraulic => "Hydraulique",
             Workspace::Pneumatic => "Pneumatique",
+            Workspace::ElectroHydraulic => "Électrohydraulique",
+            Workspace::ElectroPneumatic => "Électropneumatique",
         }
     }
 
-    pub fn is_hydraulic(&self) -> bool {
-        *self == Workspace::Hydraulic
+    pub fn fluid(self) -> WorkFluid {
+        match self {
+            Workspace::Hydraulic | Workspace::ElectroHydraulic => WorkFluid::Oil,
+            Workspace::Pneumatic | Workspace::ElectroPneumatic => WorkFluid::Air,
+        }
+    }
+
+    /// Commande électrique : les composants 24 V sont sous la main et les
+    /// distributeurs se posent avec des électroaimants.
+    pub fn is_electrical(self) -> bool {
+        match self {
+            Workspace::Hydraulic | Workspace::Pneumatic => false,
+            Workspace::ElectroHydraulic | Workspace::ElectroPneumatic => true,
+        }
+    }
+
+    /// Espace omis du fichier (`&self` : demandé par serde).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -543,7 +580,7 @@ impl ComponentKind {
     }
 
     /// Composant proposé dans le ruban de cet espace de travail (raccord en
-    /// T et appareils de mesure : dans les deux).
+    /// T, appareils de mesure et composants électriques : dans tous).
     pub fn in_workspace(self, workspace: Workspace) -> bool {
         if self == ComponentKind::Load {
             return true;
@@ -554,9 +591,9 @@ impl ComponentKind {
             .find(|p| p.domain != PortDomain::Mechanical)
             .map(|p| p.domain)
         {
-            Some(PortDomain::Pneumatic) => workspace == Workspace::Pneumatic,
+            Some(PortDomain::Pneumatic) => workspace.fluid() == WorkFluid::Air,
             Some(PortDomain::Fluid | PortDomain::Electrical) => true,
-            _ => workspace == Workspace::Hydraulic,
+            _ => workspace.fluid() == WorkFluid::Oil,
         }
     }
 
@@ -1001,6 +1038,23 @@ impl Controls {
                 command: Command::None,
                 spring: true,
             },
+        }
+    }
+
+    /// Électroaimants : à deux positions, un à gauche et rappel par ressort ;
+    /// à trois positions, un de chaque côté et centrage par ressorts.
+    pub fn solenoids(three_position: bool) -> Self {
+        let side = |command, spring| Side { command, spring };
+        if three_position {
+            Self {
+                left: side(Command::Solenoid, true),
+                right: side(Command::Solenoid, true),
+            }
+        } else {
+            Self {
+                left: side(Command::Solenoid, false),
+                right: side(Command::None, true),
+            }
         }
     }
 
@@ -1944,6 +1998,18 @@ impl Params {
             .find(|p| p.controls(three) == c)
     }
 
+    /// Paramètres d'un composant posé depuis cet espace de travail : avec une
+    /// commande électrique, un distributeur reçoit des électroaimants.
+    pub fn placed_in(mut self, workspace: Workspace) -> Self {
+        let three = self.cell_count() == Some(3);
+        if workspace.is_electrical() {
+            if let Some(c) = self.controls_mut() {
+                *c = Controls::solenoids(three);
+            }
+        }
+        self
+    }
+
     /// Case active d'un distributeur (0 = la plus à gauche).
     pub fn active_cell(&self) -> Option<usize> {
         match self {
@@ -2035,6 +2101,47 @@ mod tests {
         assert!(ComponentKind::Tee.in_workspace(Workspace::Hydraulic));
         assert!(!ComponentKind::PneuValve52.in_workspace(Workspace::Hydraulic));
         assert!(!ComponentKind::FixedPump.in_workspace(Workspace::Pneumatic));
+    }
+
+    /// Chaque espace électrique a exactement le catalogue de son fluide.
+    #[test]
+    fn electrical_workspaces_keep_the_catalogue_of_their_fluid() {
+        for (electrical, plain) in [
+            (Workspace::ElectroHydraulic, Workspace::Hydraulic),
+            (Workspace::ElectroPneumatic, Workspace::Pneumatic),
+        ] {
+            assert!(electrical.is_electrical() && !plain.is_electrical());
+            assert_eq!(electrical.fluid(), plain.fluid());
+            for k in ComponentKind::ALL {
+                assert_eq!(k.in_workspace(electrical), k.in_workspace(plain), "{k:?}");
+            }
+        }
+        assert_ne!(Workspace::Hydraulic.fluid(), Workspace::Pneumatic.fluid());
+    }
+
+    /// Posé depuis un espace électrique, tout distributeur a des
+    /// électroaimants et part de sa case de repos ; ailleurs, rien ne change.
+    #[test]
+    fn valves_get_solenoids_in_electrical_workspaces() {
+        let mut valves = 0;
+        for k in ComponentKind::ALL {
+            for w in Workspace::ALL {
+                let p = k.default_params().placed_in(w);
+                if !w.is_electrical() || p.controls().is_none() {
+                    assert_eq!(p, k.default_params(), "{k:?} {w:?}");
+                    continue;
+                }
+                valves += 1;
+                let c = p.controls().unwrap();
+                assert_eq!(c.left.command, Command::Solenoid, "{k:?}");
+                let three = p.cell_count() == Some(3);
+                assert_eq!(c.right.command == Command::Solenoid, three, "{k:?}");
+                assert!(c.right.spring && c.left.spring == three, "{k:?}");
+                assert_eq!(p.rest_cell(), p.active_cell(), "{k:?}");
+            }
+        }
+        // 2/2, 3/2, 4/2, 4/3 à l'huile ; 3/2, 5/2, 5/3 à l'air.
+        assert_eq!(valves, 7 * 2);
     }
 
     #[test]

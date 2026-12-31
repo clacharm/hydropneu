@@ -581,8 +581,8 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
                 } else {
                     pal.error.gamma_multiply(0.8)
                 };
-                let domain = match (spec.domain, doc.circuit.workspace) {
-                    (PortDomain::Fluid, hydropneu_core::Workspace::Pneumatic) => PortDomain::Pneumatic,
+                let domain = match (spec.domain, doc.circuit.workspace.fluid()) {
+                    (PortDomain::Fluid, hydropneu_core::WorkFluid::Air) => PortDomain::Pneumatic,
                     (d, _) => d,
                 };
                 paint_end(painter, at, r, domain, pal.canvas, Stroke::new(1.2_f32, color));

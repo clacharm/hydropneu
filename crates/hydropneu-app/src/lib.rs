@@ -85,6 +85,8 @@ pub struct HydroPneuApp {
     applied_theme: Option<ThemeKind>,
     tab: RibbonTab,
     ribbon_open: bool,
+    /// Largeur du ruban à la dernière image.
+    ribbon_width: f32,
     query: String,
     status: String,
     untitled: u32,
@@ -122,6 +124,7 @@ impl HydroPneuApp {
             applied_theme: None,
             tab: RibbonTab::Schema,
             ribbon_open: true,
+            ribbon_width: 0.0,
             query: String::new(),
             status: "Montage 1 ouvert : cliquer une case du distributeur pour le manœuvrer.".to_owned(),
             untitled: 0,
@@ -210,13 +213,18 @@ impl HydroPneuApp {
                         recorded: doc.and_then(Document::recording).is_some_and(|r| !r.is_empty()),
                     };
                     let before = self.tab;
+                    self.ribbon_width = ui.available_width();
                     if let Some(a) = ribbon::show(
                         ui,
                         &pal,
                         &mut self.tab,
                         &mut self.ribbon_open,
                         &mut self.query,
-                        ribbon::SchemaState { workspace, selection },
+                        ribbon::SchemaState {
+                            workspace,
+                            selection,
+                            width: self.ribbon_width,
+                        },
                         sim,
                         measures,
                     ) {
@@ -703,9 +711,15 @@ impl HydroPneuApp {
                 self.status = match w {
                     Workspace::Hydraulic => "Espace de travail Hydraulique : composants hydrauliques dans le ruban.",
                     Workspace::Pneumatic => "Espace de travail Pneumatique : composants pneumatiques dans le ruban.",
+                    Workspace::ElectroHydraulic => {
+                        "Espace de travail Électrohydraulique : composants hydrauliques et électriques, distributeurs à électroaimants."
+                    }
+                    Workspace::ElectroPneumatic => {
+                        "Espace de travail Électropneumatique : composants pneumatiques et électriques, distributeurs à électroaimants."
+                    }
                 }
                 .to_owned();
-                self.tab = RibbonTab::Schema;
+                self.tab = ribbon::home_tab(w, self.ribbon_width);
                 return;
             }
             Action::NewDocument => {
@@ -717,9 +731,10 @@ impl HydroPneuApp {
                 return;
             }
             Action::OpenExample(e) => {
-                self.docs.push(Document::new(e.build()));
+                let circuit = e.build();
+                self.tab = ribbon::home_tab(circuit.workspace, self.ribbon_width);
+                self.docs.push(Document::new(circuit));
                 self.active = self.docs.len() - 1;
-                self.tab = RibbonTab::Schema;
                 self.status = format!("Exemple ouvert : {}.", e.label());
                 return;
             }
@@ -774,7 +789,7 @@ impl HydroPneuApp {
             Action::Insert(kind) => {
                 doc.checkpoint();
                 let pos = canvas::view_center(doc);
-                let mut params = kind.default_params();
+                let mut params = kind.default_params().placed_in(doc.circuit.workspace);
                 // Un tachymètre mesure d'emblée le premier arbre du montage.
                 if let hydropneu_core::Params::Tachometer { shaft } = &mut params {
                     *shaft = navigator::shafts(&doc.circuit).first().map(|s| s.0);
@@ -785,10 +800,16 @@ impl HydroPneuApp {
                     let chosen = chosen.filter(|c| c.kind().has_rod()).map(|c| c.id);
                     *cylinder = chosen.or_else(|| doc.circuit.free_rod());
                 }
+                let solenoids = params.controls().is_some() && doc.circuit.workspace.is_electrical();
                 let id = doc.circuit.add(params, pos);
                 doc.circuit.place_loads();
                 doc.selection = Some(id);
-                self.status = if kind == ComponentKind::Load {
+                self.status = if solenoids {
+                    format!(
+                        "{} à électroaimants inséré : le choisir dans les propriétés d'une bobine d'électrovanne.",
+                        kind.label()
+                    )
+                } else if kind == ComponentKind::Load {
                     "Charge insérée : la glisser au bout d'une tige pour l'accrocher, plus loin pour la détacher."
                         .to_owned()
                 } else {
@@ -1032,13 +1053,25 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) ->
     let mut action = None;
     let mut choices = |ui: &mut Ui| {
         for w in Workspace::ALL {
-            if ui.selectable_label(w == current, w.label()).clicked() {
+            if ribbon::workspace_menu_item(ui, pal, w, w == current).clicked() {
                 action = Some(Action::SetWorkspace(w));
                 ui.close();
             }
         }
-        ui.add_enabled(false, egui::Button::new("Électro-hydraulique"))
-            .on_disabled_hover_text("Montages mixtes avec ELEN et ENER (docs/CADRAGE.md §3.6)");
+    };
+    // Les noms longs rétrécissent : la carte garde sa largeur.
+    let name = |ui: &Ui, text: String, size: f32, room: f32| {
+        if !current.is_electrical() {
+            return RichText::new(text).strong().size(size);
+        }
+        let width = ui
+            .painter()
+            .layout_no_wrap(text.clone(), egui::FontId::proportional(size), pal.text)
+            .size()
+            .x;
+        // 6 % de marge : le gras est un peu plus large.
+        let size = size * (room / (width * 1.06)).min(1.0);
+        RichText::new(text).strong().size(size)
     };
     if !open {
         // Ruban replié : le nom seul, sur la ligne des onglets.
@@ -1046,7 +1079,7 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) ->
             ui.set_width(120.0);
             ui.set_height(32.0);
             ui.centered_and_justified(|ui| {
-                ui.menu_button(RichText::new(format!("{} ⏷", current.label())).strong(), choices)
+                ui.menu_button(name(ui, format!("{} ⏷", current.label()), 14.0, 100.0), choices)
                     .response
                     .on_hover_text("Espace de travail");
             });
@@ -1058,12 +1091,8 @@ fn workspace_card(ui: &mut Ui, pal: &Palette, current: Workspace, open: bool) ->
         ui.set_height(112.0);
         ui.vertical_centered(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-            let icon = match current {
-                Workspace::Hydraulic => ComponentKind::FixedPump,
-                Workspace::Pneumatic => ComponentKind::AirSource,
-            };
-            canvas::paint_symbol_icon(ui.painter(), rect, icon, pal);
-            ui.label(RichText::new(current.label()).strong().size(16.0));
+            ribbon::workspace_icon(ui.painter(), rect, current, pal);
+            ui.label(name(ui, current.label().to_owned(), 16.0, 120.0));
             ui.menu_button(
                 RichText::new("Espace de travail ⏷").size(12.5).color(pal.text_dim),
                 &mut choices,
@@ -1856,6 +1885,246 @@ mod tests {
                 assert!(ribbon_height(&ctx) < 185.0, "{tab:?} : {}", ribbon_height(&ctx));
                 let lamp = texts.iter().any(|(t, _)| t == "Voyant");
                 assert_eq!(lamp, tab == RibbonTab::Electrical, "{w:?} {tab:?}");
+            }
+        }
+    }
+
+    /// Textes d'une image de cette largeur, avec leur place à l'écran, limitée
+    /// à ce qui se voit.
+    fn placed_texts(app: &mut HydroPneuApp, ctx: &egui::Context, width: f32) -> Vec<(String, egui::Rect, bool)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run(input.clone(), |ctx| app.show(ctx));
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let r = t.visual_bounding_rect();
+                        let seen = screen.contains_rect(r) && c.clip_rect.expand(1.0).contains_rect(r);
+                        Some((t.galley.text().to_owned(), r, seen))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// Composants électriques, distributeur, actionneur et bouton de fin du
+    /// ruban : tous entiers à l'écran.
+    fn assert_seen(texts: &[(String, egui::Rect, bool)], labels: &[&str]) {
+        for l in labels {
+            let found = texts.iter().find(|(t, _, _)| t == l);
+            let (_, r, seen) = found.unwrap_or_else(|| panic!("« {l} » absent"));
+            assert!(seen, "« {l} » coupé : {r:?}");
+        }
+    }
+
+    const ELECTRICAL_LABELS: [&str; 5] = ["Alimentation", "Pressostat", "Voyant", "Bobine", "Supprimer"];
+
+    /// Choisir un espace électrique met la commande et la puissance sous la
+    /// main, sans défiler, dès 1 280 px.
+    #[test]
+    fn electrical_workspaces_show_their_components_at_1280() {
+        for (w, valve) in [
+            (Workspace::ElectroHydraulic, "Distributeur"),
+            (Workspace::ElectroPneumatic, "Distributeur"),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = HydroPneuApp::new();
+            placed_texts(&mut app, &ctx, 1280.0);
+            app.run(Action::SetWorkspace(w), &ctx);
+            assert_eq!(app.tab, RibbonTab::Electrical);
+            let texts = placed_texts(&mut app, &ctx, 1280.0);
+            assert_seen(&texts, &ELECTRICAL_LABELS);
+            assert!(texts.iter().any(|(t, _, seen)| t.starts_with(valve) && *seen), "{w:?}");
+            assert!(texts.iter().any(|(t, _, seen)| t.starts_with("Actionneurs") && *seen));
+            // Le nom tient dans sa carte de 120 px.
+            let name = texts.iter().find(|(t, _, _)| t == w.label()).unwrap();
+            assert!(name.1.width() <= 120.0, "{:?}", name.1);
+            app.run(Action::ToggleRibbon, &ctx);
+            let texts = placed_texts(&mut app, &ctx, 1280.0);
+            let name = texts.iter().find(|(t, _, _)| t.starts_with(w.label())).unwrap();
+            assert!(
+                name.2 && name.1.width() <= 120.0 && name.1.height() < 20.0,
+                "{:?}",
+                name.1
+            );
+        }
+    }
+
+    /// Sur un écran large, l'onglet Schéma suffit : le fluide et la commande.
+    #[test]
+    fn a_wide_schema_tab_shows_the_electrical_group() {
+        for w in Workspace::ALL {
+            let ctx = egui::Context::default();
+            let mut app = HydroPneuApp::new();
+            // Juste la largeur qui déclenche l'affichage : tout doit tenir.
+            placed_texts(&mut app, &ctx, 2000.0);
+            let width = 2000.0 + (ribbon::ELECTRICAL_IN_SCHEMA - app.ribbon_width).ceil();
+            placed_texts(&mut app, &ctx, width);
+            app.run(Action::SetWorkspace(w), &ctx);
+            assert_eq!(app.tab, RibbonTab::Schema, "{w:?}");
+            let texts = placed_texts(&mut app, &ctx, width);
+            let lamp = texts.iter().any(|(t, _, _)| t == "Voyant");
+            assert_eq!(lamp, w.is_electrical(), "{w:?}");
+            if lamp {
+                assert_seen(&texts, &ELECTRICAL_LABELS);
+            }
+        }
+    }
+
+    /// L'onglet Électricité des espaces Hydraulique et Pneumatique ne montre
+    /// que l'électricité, comme avant.
+    #[test]
+    fn plain_workspaces_keep_their_electrical_tab() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        for w in [Workspace::Hydraulic, Workspace::Pneumatic] {
+            app.run(Action::SetWorkspace(w), &ctx);
+            assert_eq!(app.tab, RibbonTab::Schema);
+            app.tab = RibbonTab::Electrical;
+            let texts = drawn_texts(&mut app, &ctx);
+            assert!(!texts
+                .iter()
+                .any(|(t, _)| t.starts_with("Distribution") || t.starts_with("Actionneurs")));
+        }
+    }
+
+    /// Le même distributeur, posé depuis chaque espace.
+    #[test]
+    fn a_valve_inserted_in_an_electrical_workspace_has_solenoids() {
+        use hydropneu_core::Command;
+        let ctx = egui::Context::default();
+        for (w, kind, left, right) in [
+            (
+                Workspace::Hydraulic,
+                ComponentKind::Valve43,
+                Command::Lever,
+                Command::Lever,
+            ),
+            (
+                Workspace::ElectroHydraulic,
+                ComponentKind::Valve43,
+                Command::Solenoid,
+                Command::Solenoid,
+            ),
+            (
+                Workspace::ElectroPneumatic,
+                ComponentKind::PneuValve52,
+                Command::Solenoid,
+                Command::None,
+            ),
+        ] {
+            let mut app = HydroPneuApp::new();
+            app.run(Action::NewDocument, &ctx);
+            app.run(Action::SetWorkspace(w), &ctx);
+            app.run(Action::Insert(kind), &ctx);
+            let doc = app.doc().unwrap();
+            let valve = doc.circuit.component(doc.selection.unwrap()).unwrap();
+            let c = valve.params.controls().unwrap();
+            assert_eq!((c.left.command, c.right.command), (left, right), "{w:?}");
+            assert_eq!(
+                app.status.contains("électroaimants"),
+                w.is_electrical(),
+                "{}",
+                app.status
+            );
+        }
+    }
+
+    /// Les exemples électriques s'ouvrent dans leur espace, électricité visible.
+    #[test]
+    fn electrical_examples_open_in_their_workspace() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        for e in examples::Example::ALL {
+            app.run(Action::OpenExample(e), &ctx);
+            let w = app.doc().unwrap().circuit.workspace;
+            let electrical = e.label().starts_with("Électro");
+            assert_eq!(w.is_electrical(), electrical, "{e:?}");
+            let tab = if electrical {
+                RibbonTab::Electrical
+            } else {
+                RibbonTab::Schema
+            };
+            assert_eq!(app.tab, tab, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_an_unknown_workspace_is_explained() {
+        let mut app = HydroPneuApp::new();
+        let text = hydropneu_format::to_string(&examples::pneumatique1()).unwrap();
+        app.open_picked(files::Picked {
+            name: "demain.hpn".to_owned(),
+            bytes: text.replace("\"pneumatic\"", "\"servo\"").into_bytes(),
+            path: None,
+        });
+        assert_eq!(app.docs.len(), 1);
+        assert!(
+            app.status.contains("demain.hpn") && app.status.contains("« servo » inconnu"),
+            "{}",
+            app.status
+        );
+    }
+
+    /// Images des espaces électriques, menu ouvert (`HYDROPNEU_PLANCHE` : dossier).
+    #[test]
+    #[ignore = "outil manuel"]
+    fn zz_planche_espaces() {
+        let out = std::path::PathBuf::from(std::env::var("HYDROPNEU_PLANCHE").unwrap());
+        for (example, name) in [
+            (examples::Example::Electrohydraulique1, "electrohydraulique"),
+            (examples::Example::Electropneumatique1, "electropneumatique"),
+        ] {
+            for (dark, theme) in [(false, "clair"), (true, "sombre")] {
+                let ctx = egui::Context::default();
+                let mut app = HydroPneuApp::new();
+                if !dark {
+                    app.run(Action::ToggleTheme, &ctx);
+                }
+                app.run(Action::OpenExample(example), &ctx);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
+                let mut time = 0.0;
+                let mut frame = |app: &mut HydroPneuApp, events: Vec<egui::Event>| {
+                    time += 0.1;
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    ctx.run(input, |ctx| app.show(ctx)).shapes
+                };
+                for _ in 0..4 {
+                    frame(&mut app, vec![]);
+                }
+                app.run(Action::Fit, &ctx);
+                let shapes = frame(&mut app, vec![]);
+                let at = shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Espace de travail ⏷") => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("menu des espaces");
+                frame(&mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+                frame(&mut app, vec![button(at, false)]);
+                for _ in 0..10 {
+                    frame(&mut app, vec![]);
+                }
+                let shapes = frame(&mut app, vec![]);
+                let svg = snapshot_svg::render(&shapes, screen, app.palette().app_bar);
+                std::fs::write(out.join(format!("{name}-{theme}.svg")), svg).unwrap();
             }
         }
     }
