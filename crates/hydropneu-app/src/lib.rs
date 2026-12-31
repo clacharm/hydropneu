@@ -1615,7 +1615,7 @@ mod tests {
             app.curves_open = false;
         }
         // Montage électrique d'exemple (HYDROPNEU_ELEC=n:t, n = 1 à 4 pour
-        // l'électropneumatique, h, h2, h3, h4 pour l'électrohydraulique) : le bouton à
+        // l'électropneumatique, h, h2 à h5 pour l'électrohydraulique) : le bouton à
         // fermeture le plus à gauche est tenu appuyé pendant t secondes.
         if let Ok(spec) = std::env::var("HYDROPNEU_ELEC") {
             let (n, t) = spec.split_once(':').unwrap_or(("1", spec.as_str()));
@@ -1627,6 +1627,7 @@ mod tests {
                 "h2" => examples::Example::Electrohydraulique2,
                 "h3" => examples::Example::Electrohydraulique3,
                 "h4" => examples::Example::Electrohydraulique4,
+                "h5" => examples::Example::Electrohydraulique5,
                 _ => examples::Example::Electropneumatique1,
             };
             app.docs[0] = Document::new(example.build());
@@ -2028,6 +2029,76 @@ mod tests {
                 .iter()
                 .any(|(t, _)| t.starts_with("Distribution") || t.starts_with("Actionneurs")));
         }
+    }
+
+    /// Le temps restant ne bouge pas en pause, avance au pas à pas, et un
+    /// arrêt remet la temporisation à zéro.
+    #[test]
+    fn a_timer_follows_the_simulated_time() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        let mut c = examples::Example::Electrohydraulique5.build();
+        let timer = c.components.iter().find(|x| x.kind() == ComponentKind::TimerCoil);
+        let timer = timer.unwrap().id;
+        // Pressostat fermé au repos : KT1 est alimenté dès le départ.
+        for x in &mut c.components {
+            if let Params::PressureSwitch { normally_open, .. } = &mut x.params {
+                *normally_open = false;
+            }
+        }
+        app.docs[0] = Document::new(c);
+        let left = |app: &HydroPneuApp| app.docs[0].run.as_ref().unwrap().engine.timer_remaining_s(timer);
+        app.run(Action::SimStart, &ctx);
+        app.run(Action::SimPause, &ctx);
+        let start = left(&app).unwrap();
+        assert!((start - 3.0).abs() < 1e-9, "{start}");
+        let texts = drawn_texts(&mut app, &ctx);
+        assert!(texts.iter().any(|(t, _)| t == "reste 3,0 s"));
+        for _ in 0..5 {
+            app.run(Action::SimStep, &ctx);
+        }
+        let stepped = left(&app).unwrap();
+        assert!((start - stepped - 5.0 * simulation::STEP_S).abs() < 1e-6, "{stepped}");
+        // En pause, l'horloge de l'écran avance, pas la temporisation.
+        for i in 0..20 {
+            let input = egui::RawInput {
+                time: Some(f64::from(i)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.show(ctx));
+        }
+        assert_eq!(left(&app), Some(stepped));
+        app.run(Action::SimStop, &ctx);
+        app.run(Action::SimStart, &ctx);
+        assert_eq!(left(&app), Some(start));
+    }
+
+    /// Le relais temporisé est dans le menu du groupe Électricité et dans la
+    /// recherche ; ses propriétés se règlent, un contact le désigne.
+    #[test]
+    fn a_timer_is_inserted_and_set() {
+        let ctx = egui::Context::default();
+        let mut app = HydroPneuApp::new();
+        let found = ribbon::search("temporise");
+        assert!(found
+            .iter()
+            .any(|(_, a)| *a == Action::Insert(ComponentKind::TimerCoil)));
+        app.run(Action::Insert(ComponentKind::TimerCoil), &ctx);
+        let texts = drawn_texts(&mut app, &ctx);
+        for wanted in ["KT1 · 3 s", "Temporisation"] {
+            assert!(texts.iter().any(|(t, _)| t == wanted), "{wanted}");
+        }
+        app.run(Action::Insert(ComponentKind::RelayContact), &ctx);
+        let mut all = app.docs[0].circuit.components.iter();
+        let timer = all.find(|c| c.kind() == ComponentKind::TimerCoil).unwrap().id;
+        let contact = app.docs[0].circuit.components.last_mut().unwrap();
+        if let Params::RelayContact { relay, .. } = &mut contact.params {
+            *relay = Some(timer);
+        }
+        let texts = drawn_texts(&mut app, &ctx);
+        assert!(texts
+            .iter()
+            .any(|(t, _)| t.starts_with("Contact à fermeture (NO) temporisé")));
     }
 
     /// Le même distributeur, posé depuis chaque espace.

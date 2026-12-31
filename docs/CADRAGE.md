@@ -806,3 +806,8 @@ Réglé le 16/12/2026 :
    Espaces de travail Électrohydraulique et Électropneumatique ajoutés le
    31/12/2026 : le fluide (`Workspace::fluid`) y est séparé de la commande
    électrique (`Workspace::is_electrical`).
+   Relais temporisé (KT) ajouté le 31/12/2026 : au travail ou au repos,
+   durée comptée en temps simulé, pas de calcul arrêté sur l'échéance
+   (durée exacte quel que soit le pas). Une coupure (ou un retour du
+   courant, au repos) avant la fin efface le départ. Électrohydraulique 5 :
+   serrage à 80 bar tenu 3 s, puis retour.

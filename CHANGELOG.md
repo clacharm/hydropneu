@@ -6,6 +6,7 @@ Format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Reconstitué le
 
 ### Ajouté
 
+- 31/12/2026 : relais temporisé au travail ou au repos, durée réglable, contacts NO et NF, temps restant affiché ; exemple électrohydraulique 5 (serrage maintenu 3 s, puis retour). Un montage qui contient un relais temporisé ne s'ouvre pas dans une version antérieure.
 - 31/12/2026 : espaces de travail Électrohydraulique et Électropneumatique (composants électriques sous la main, distributeurs posés avec des électroaimants, exemples ouverts dans leur espace) ; message clair pour un fichier dont l'espace de travail ou un composant est inconnu. Un montage enregistré dans un de ces espaces ne s'ouvre pas dans une version antérieure.
 - 26/12/2026 : zoom sur le schéma ; trois exemples d'électrohydraulique ; légende des pressions repliable.
 - 25/12/2026 : charge au bout de la tige d'un vérin ; onglet Électricité ; ruban repliable ; rendement du moteur électrique.

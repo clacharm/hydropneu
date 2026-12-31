@@ -340,7 +340,11 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool,
         Family::ALL.into_iter().filter(keep).collect()
     };
     let in_ribbon: &[ComponentKind] = if electrical { &WITH_ELECTRICAL } else { &IN_RIBBON };
-    let shown = |k: ComponentKind| k.family() == Family::Electrical || in_ribbon.contains(&k);
+    let shown = |k: ComponentKind| match k.family() {
+        // Le relais temporisé est dans le menu du groupe.
+        Family::Electrical => k != ComponentKind::TimerCoil,
+        _ => in_ribbon.contains(&k),
+    };
     for family in families {
         let kinds: Vec<ComponentKind> = ComponentKind::ALL
             .into_iter()

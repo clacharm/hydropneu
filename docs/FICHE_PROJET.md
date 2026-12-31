@@ -19,9 +19,9 @@ C'est aussi le module HYDROPNEU d'ElexIA. Le besoin, le modèle de calcul et ce 
 
 ## Où il en est
 
-**Fait** : hydraulique, pneumatique (ISO 6358), commande électrique par contacts et relais, courbes et export CSV, compte rendu PDF, exemples fournis. Les valeurs du TP1 sont retrouvées à ±2 % d'après le README. Derniers ajouts, les 25 et 26/12/2026 : bloc de charge au bout d'un vérin, zoom, trois exemples d'électrohydraulique. Le 31/12/2026 : espaces de travail Électrohydraulique et Électropneumatique, commande tout ou rien.
+**Fait** : hydraulique, pneumatique (ISO 6358), commande électrique par contacts et relais, courbes et export CSV, compte rendu PDF, exemples fournis. Les valeurs du TP1 sont retrouvées à ±2 % d'après le README. Derniers ajouts, les 25 et 26/12/2026 : bloc de charge au bout d'un vérin, zoom, trois exemples d'électrohydraulique. Le 31/12/2026 : espaces de travail Électrohydraulique et Électropneumatique, commande tout ou rien ; relais temporisé au travail ou au repos.
 
-**En cours** : branche `mac/espace-electro` (espaces de travail électriques), à relire et à fusionner.
+**En cours** : branche `mac/relais-temporise` (relais temporisé et son exemple), à relire et à fusionner.
 
 **Reste à faire** : voir les questions ouvertes et les étapes de [CADRAGE.md](CADRAGE.md), § 6 et 7. Certaines sont déjà réalisées.
 
@@ -67,4 +67,4 @@ cd crates/hydropneu-app && trunk serve --port 5179     # version web
 ## Historique de la fiche
 
 - 2026-12-28 : création.
-- 2026-12-31 : espaces de travail électriques.
+- 2026-12-31 : espaces de travail électriques, relais temporisé.

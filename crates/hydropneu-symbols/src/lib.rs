@@ -1950,6 +1950,39 @@ mod tests {
         assert_eq!(valve_shift(&K::FixedPump.default_params()), 0.0);
     }
 
+    /// Un contact prend le dessin temporisé du relais qu'il désigne : l'arc
+    /// s'ouvre vers la droite au travail, vers la gauche au repos.
+    #[test]
+    fn a_contact_shows_the_delay_of_its_relay() {
+        let mut c = Circuit::new("temporisé");
+        let relay = c.add(Params::RelayCoil, GridPos::new(0, 0));
+        for normally_open in [true, false] {
+            let k = c.add(
+                Params::RelayContact {
+                    relay: Some(relay),
+                    normally_open,
+                },
+                GridPos::new(9, 0),
+            );
+            c.component_mut(relay).unwrap().params = Params::RelayCoil;
+            let draw = |c: &Circuit| component_symbol(c, c.component(k).unwrap(), Dynamic::default());
+            let plain = draw(&c).len();
+            for (mode, opens_right) in [(TimerMode::OnDelay, true), (TimerMode::OffDelay, false)] {
+                c.component_mut(relay).unwrap().params = Params::TimerCoil { mode, delay_s: 1.5 };
+                assert_eq!(shown_tag(&c, c.component(relay).unwrap()), "K1 · 1,5 s");
+                let prims = draw(&c);
+                assert_eq!(prims.len(), plain + 3, "{mode:?}");
+                let arc = prims.iter().find_map(|p| match p {
+                    Prim::Polyline { pts, .. } if pts.len() > 4 => Some(pts.clone()),
+                    _ => None,
+                });
+                let arc = arc.expect("arc");
+                let (end, middle) = (arc[0][0], arc[arc.len() / 2][0]);
+                assert_eq!(end > middle, opens_right, "{mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_tag_moves_away_from_a_sliding_body() {
         let mut c = Component {

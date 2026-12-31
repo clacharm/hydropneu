@@ -1,7 +1,7 @@
 //! Validation de la partie commande électrique (docs/CADRAGE.md §7, 8 d).
 
 use super::*;
-use crate::catalog::{CoilSide, ComponentKind as K};
+use crate::catalog::{CoilSide, ComponentKind as K, TimerMode};
 use crate::examples;
 
 fn all(c: &Circuit, kind: K) -> Vec<ComponentId> {
@@ -332,4 +332,224 @@ fn the_pump_idles_between_moves_and_relays_interlock() {
     press(&mut c, s2, true);
     run(&mut sim, &mut c, 1.0);
     assert!(sim.energized(y2) && !sim.energized(y1) && rod_mm(&sim, &c) < 95.0);
+}
+
+/// S1 alimente KT1 (2 s) ; un contact NO et un contact NF de KT1.
+struct TimerBench {
+    c: Circuit,
+    s1: ComponentId,
+    timer: ComponentId,
+    no: ComponentId,
+    nc: ComponentId,
+}
+
+fn timer_bench(mode: TimerMode) -> TimerBench {
+    let mut c = Circuit::new("temporisation");
+    let at = |x| crate::circuit::GridPos::new(x, 0);
+    let g0 = c.add(Params::PowerSupply, at(0));
+    let s1 = c.add(K::ManualSwitch.default_params(), at(10));
+    let timer = c.add(Params::TimerCoil { mode, delay_s: 2.0 }, at(20));
+    let [no, nc] = [true, false].map(|normally_open| {
+        c.add(
+            Params::RelayContact {
+                relay: Some(timer),
+                normally_open,
+            },
+            at(30),
+        )
+    });
+    for (a, b) in [
+        (PortRef::new(g0, "+"), PortRef::new(s1, "1")),
+        (PortRef::new(s1, "2"), PortRef::new(timer, "A1")),
+        (PortRef::new(timer, "A2"), PortRef::new(g0, "0V")),
+    ] {
+        c.connect(a, b, vec![]).unwrap();
+    }
+    TimerBench { c, s1, timer, no, nc }
+}
+
+impl TimerBench {
+    /// Avance par pas de `dt` ; rend l'instant où les contacts basculent.
+    fn until_switch(&mut self, sim: &mut Simulation, dt: f64, max_s: f64) -> Option<f64> {
+        let (start, before) = (sim.time(), sim.contact_closed(self.no));
+        while sim.time() < start + max_s {
+            let t = sim.time();
+            sim.advance(&self.c, dt).unwrap();
+            // NO et NF basculent toujours ensemble.
+            assert_ne!(sim.contact_closed(self.no), sim.contact_closed(self.nc));
+            if sim.contact_closed(self.no) != before {
+                return Some(t - start);
+            }
+        }
+        None
+    }
+
+    fn press(&mut self, down: bool) {
+        press(&mut self.c, self.s1, down);
+    }
+}
+
+#[test]
+fn an_on_delay_relay_waits_before_switching() {
+    // Même durée quel que soit le pas demandé.
+    for dt in [0.001, 0.02, 0.5] {
+        let mut b = timer_bench(TimerMode::OnDelay);
+        let mut sim = Simulation::new(&b.c);
+        assert_eq!(b.until_switch(&mut sim, dt, 3.0), None);
+        assert_eq!(sim.timer_remaining_s(b.timer), None);
+        b.press(true);
+        let t = b.until_switch(&mut sim, dt, 5.0).expect("jamais basculé");
+        assert!((t - 2.0).abs() < 1e-6, "{t} s par pas de {dt} s");
+        assert!(sim.contact_closed(b.no) && sim.energized(b.timer));
+        assert_eq!(sim.timer_remaining_s(b.timer), None);
+        // À la coupure, retour aussitôt.
+        b.press(false);
+        let t = b.until_switch(&mut sim, dt, 5.0).expect("jamais revenu");
+        assert!(t < 1e-6, "{t} s");
+    }
+}
+
+#[test]
+fn an_off_delay_relay_waits_before_releasing() {
+    for dt in [0.001, 0.02, 0.5] {
+        let mut b = timer_bench(TimerMode::OffDelay);
+        let mut sim = Simulation::new(&b.c);
+        assert_eq!(b.until_switch(&mut sim, dt, 3.0), None);
+        b.press(true);
+        let t = b.until_switch(&mut sim, dt, 5.0).expect("jamais basculé");
+        assert!(t < 1e-6, "{t} s");
+        assert_eq!(b.until_switch(&mut sim, dt, 3.0), None);
+        b.press(false);
+        let t = b.until_switch(&mut sim, dt, 5.0).expect("jamais revenu");
+        assert!((t - 2.0).abs() < 1e-6, "{t} s par pas de {dt} s");
+        assert!(!sim.contact_closed(b.no) && !sim.energized(b.timer));
+    }
+}
+
+#[test]
+fn an_interrupted_delay_starts_again_from_zero() {
+    for mode in TimerMode::ALL {
+        // Au repos, c'est la coupure qui lance la durée.
+        let counting = mode == TimerMode::OnDelay;
+        let mut b = timer_bench(mode);
+        let mut sim = Simulation::new(&b.c);
+        b.press(!counting);
+        run(&mut sim, &mut b.c, 0.5);
+        b.press(counting);
+        assert_eq!(b.until_switch(&mut sim, 0.01, 1.5), None, "{mode:?}");
+        let left = sim.timer_remaining_s(b.timer).unwrap();
+        assert!((left - 0.5).abs() < 0.011, "{mode:?} : reste {left} s");
+        b.press(!counting);
+        assert_eq!(b.until_switch(&mut sim, 0.01, 0.1), None, "{mode:?}");
+        assert_eq!(sim.timer_remaining_s(b.timer), None, "{mode:?}");
+        b.press(counting);
+        let t = b.until_switch(&mut sim, 0.01, 5.0).expect("jamais basculé");
+        assert!((t - 2.0).abs() < 1e-6, "{mode:?} : {t} s");
+    }
+}
+
+/// Un contact NF de KT1 dans sa propre branche : KT1 se coupe à l'échéance et
+/// repart. Le calcul ne se bloque pas.
+#[test]
+fn a_timer_cutting_itself_starts_again() {
+    let mut c = Circuit::new("clignotant");
+    let at = |x| crate::circuit::GridPos::new(x, 0);
+    let g0 = c.add(Params::PowerSupply, at(0));
+    let timer = c.add(
+        Params::TimerCoil {
+            mode: TimerMode::OnDelay,
+            delay_s: 0.5,
+        },
+        at(20),
+    );
+    let nc = c.add(
+        Params::RelayContact {
+            relay: Some(timer),
+            normally_open: false,
+        },
+        at(10),
+    );
+    for (a, b) in [
+        (PortRef::new(g0, "+"), PortRef::new(nc, "1")),
+        (PortRef::new(nc, "2"), PortRef::new(timer, "A1")),
+        (PortRef::new(timer, "A2"), PortRef::new(g0, "0V")),
+    ] {
+        c.connect(a, b, vec![]).unwrap();
+    }
+    let mut sim = Simulation::new(&c);
+    let (mut restarts, mut last) = (0, 0.5);
+    for _ in 0..1750 {
+        run(&mut sim, &mut c, 0.001);
+        assert!(sim.energized(timer));
+        let left = sim.timer_remaining_s(timer).unwrap_or(0.0);
+        restarts += usize::from(left > last);
+        last = left;
+    }
+    assert_eq!(restarts, 3);
+}
+
+#[test]
+fn a_clamp_holds_its_part_then_goes_back() {
+    let mut c = examples::electrohydraulique5();
+    let buttons = all(&c, K::ManualSwitch);
+    let (stop, start) = (buttons[0], buttons[1]);
+    let timer = one(&c, K::TimerCoil);
+    let [y1, y2] = main_coils(&c);
+    let part = one(&c, K::Load);
+    let mut sim = Simulation::new(&c);
+    let push = |sim: &mut Simulation, c: &mut Circuit, id| {
+        press(c, id, true);
+        run(sim, c, 0.1);
+        press(c, id, false);
+    };
+    run(&mut sim, &mut c, 0.3);
+    // Arrêt pendant le serrage : la temporisation repart de zéro.
+    push(&mut sim, &mut c, start);
+    while !sim.energized(timer) {
+        run(&mut sim, &mut c, 0.001);
+        assert!(sim.time() < 20.0, "serrage jamais atteint");
+    }
+    run(&mut sim, &mut c, 1.0);
+    assert!(sim.energized(y1) && (59.0..66.0).contains(&rod_mm(&sim, &c)));
+    push(&mut sim, &mut c, stop);
+    assert_eq!(sim.timer_remaining_s(timer), None);
+    run(&mut sim, &mut c, 4.0);
+    // Le mors reste en place, sans reculer de lui-même.
+    assert!(!sim.energized(y1) && !sim.energized(y2) && !sim.energized(timer));
+    assert!((59.0..66.0).contains(&rod_mm(&sim, &c)));
+    press(&mut c, start, true);
+    run(&mut sim, &mut c, 0.001);
+    let left = sim.timer_remaining_s(timer).unwrap();
+    assert!((left - 3.0).abs() < 0.002, "reste {left} s à la reprise");
+
+    // Cycle complet, depuis le départ.
+    let mut c = examples::electrohydraulique5();
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 0.3);
+    push(&mut sim, &mut c, start);
+    let (mut clamped, mut released, mut force) = (None, None, f64::MAX);
+    while released.is_none() || sim.energized(y2) {
+        run(&mut sim, &mut c, 0.001);
+        assert!(sim.time() < 30.0, "cycle bloqué");
+        assert!(!(sim.energized(y1) && sim.energized(y2)));
+        if clamped.is_none() && sim.energized(timer) {
+            clamped = Some(sim.time());
+        }
+        if clamped.is_some() && released.is_none() {
+            if sim.energized(y2) {
+                released = Some(sim.time());
+            } else {
+                assert!(sim.energized(y1));
+                force = force.min(sim.load_force_n(&c, part).unwrap());
+            }
+        }
+    }
+    let held = released.unwrap() - clamped.unwrap();
+    eprintln!("serrage tenu {held:.3} s, au moins {force:.0} N");
+    assert!((held - 3.0).abs() < 0.003, "{held} s");
+    // 80 bar sur 78,5 cm² : 62,8 kN.
+    assert!(force > 60_000.0, "{force} N");
+    run(&mut sim, &mut c, 1.0);
+    assert!(rod_mm(&sim, &c) < 2.0 && !sim.energized(y1) && !sim.energized(y2));
+    assert!(!sim.energized(timer));
 }

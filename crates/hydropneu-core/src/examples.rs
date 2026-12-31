@@ -1184,8 +1184,8 @@ pub fn electrohydraulique4() -> Circuit {
 /// maintient) ; il serre la pièce à 60 mm, la pression monte, et à 80 bar le
 /// pressostat B1 alimente le relais temporisé KT1. L'effort est tenu 3 s, au
 /// tarage du limiteur ; puis le contact de KT1 appelle K2 : K1 retombe, le
-/// mors recule jusqu'à B2. Si la pression retombe avant la fin (S1, arrêt),
-/// la temporisation repart de zéro au serrage suivant.
+/// mors recule jusqu'à B2. S1 (arrêt) pendant le serrage coupe K1 et KT1 : le
+/// mors reste où il est, et la durée repart de zéro à la reprise.
 pub fn electrohydraulique5() -> Circuit {
     let mut c = Circuit::new("Électrohydraulique 5");
     c.workspace = Workspace::ElectroHydraulic;
@@ -1224,7 +1224,9 @@ pub fn electrohydraulique5() -> Circuit {
         },
         g(46, -4),
     );
-    ladder.column(&mut c, 46, &[b1], timer);
+    let k1 = c.add(Params::RelayCoil, g(78, -4));
+    let advancing = contact(&mut c, g(46, -14), k1, true);
+    ladder.column(&mut c, 46, &[b1, advancing], timer);
     // K2 : recul, appelé par KT1, relâché tige rentrée.
     let k2 = c.add(Params::RelayCoil, g(60, -4));
     let elapsed = contact(&mut c, g(60, -24), timer, true);
@@ -1237,7 +1239,6 @@ pub fn electrohydraulique5() -> Circuit {
     let stop = button(&mut c, g(78, -34), false);
     let start = button(&mut c, g(78, -24), true);
     let not_back = contact(&mut c, g(78, -14), k2, false);
-    let k1 = c.add(Params::RelayCoil, g(78, -4));
     ladder.column(&mut c, 78, &[stop, start, not_back], k1);
     let hold = contact(&mut c, g(84, -24), k1, true);
     wires(
