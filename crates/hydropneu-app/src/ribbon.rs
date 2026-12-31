@@ -1,11 +1,11 @@
 //! Ruban : onglets, groupes de commandes, recherche de commandes.
 
 use egui::{vec2, Align, Align2, FontId, Id, Key, Layout, Painter, Rect, RichText, Stroke, Ui};
-use hydropneu_core::{ComponentKind, Family, Workspace};
+use hydropneu_core::{ComponentKind, Family, WorkFluid, Workspace};
 use hydropneu_ui::widgets::{card, group_label, ribbon_button, ribbon_tab, vertical_rule};
 use hydropneu_ui::Palette;
 
-use crate::canvas::paint_symbol_icon;
+use crate::canvas::{paint_params_icon, paint_symbol_icon};
 use crate::simulation::{self, Status};
 use crate::Action;
 
@@ -40,12 +40,33 @@ impl RibbonTab {
 }
 
 /// État de l'onglet Schéma.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SchemaState {
     /// Catalogue proposé.
     pub workspace: Workspace,
     /// Un composant ou une conduite est sélectionné.
     pub selection: bool,
+    /// Largeur du ruban.
+    pub width: f32,
+}
+
+/// Largeur de ruban à partir de laquelle l'onglet Schéma d'un espace
+/// électrique montre aussi le groupe Électricité sans défiler.
+pub const ELECTRICAL_IN_SCHEMA: f32 = 1900.0;
+
+/// L'onglet Schéma montre-t-il aussi la commande électrique ?
+fn schema_shows_electrical(workspace: Workspace, width: f32) -> bool {
+    workspace.is_electrical() && width >= ELECTRICAL_IN_SCHEMA
+}
+
+/// Onglet à ouvrir en entrant dans un espace de travail, selon la largeur du
+/// ruban : une commande électrique est toujours sous la main.
+pub fn home_tab(workspace: Workspace, width: f32) -> RibbonTab {
+    if workspace.is_electrical() && !schema_shows_electrical(workspace, width) {
+        RibbonTab::Electrical
+    } else {
+        RibbonTab::Schema
+    }
 }
 
 /// État de l'onglet Mesures.
@@ -120,10 +141,13 @@ fn fold(s: &str) -> String {
             'ç' => 'c',
             other => other,
         })
+        // « électro-hydraulique » trouve « Électrohydraulique ».
+        .filter(|c| *c != '-')
         .collect()
 }
 
-/// Commandes dont le libellé contient tous les mots tapés (sans accents ni casse).
+/// Commandes dont le libellé contient tous les mots tapés (sans accents, casse
+/// ni traits d'union).
 pub fn search(query: &str) -> Vec<(String, Action)> {
     let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
     if words.is_empty() {
@@ -221,35 +245,103 @@ const IN_RIBBON: [ComponentKind; 22] = [
     ComponentKind::Silencer,
 ];
 
+/// Partie puissance que commandent les bobines, à côté d'elles dans l'onglet
+/// Électricité des espaces électriques (les autres variantes en menu).
+const WITH_ELECTRICAL: [ComponentKind; 4] = [
+    ComponentKind::Valve43,
+    ComponentKind::DoubleActingCylinder,
+    ComponentKind::PneuValve52,
+    ComponentKind::PneuDoubleActingCylinder,
+];
+
+/// Icône d'un espace de travail : la source de son fluide, avec un éclair si
+/// la commande est électrique.
+pub fn workspace_icon(painter: &Painter, rect: Rect, workspace: Workspace, pal: &Palette) {
+    let source = match workspace.fluid() {
+        WorkFluid::Oil => ComponentKind::FixedPump,
+        WorkFluid::Air => ComponentKind::AirSource,
+    };
+    if !workspace.is_electrical() {
+        paint_symbol_icon(painter, rect, source, pal);
+        return;
+    }
+    let (fluid, bolt) = rect.split_left_right_at_fraction(0.64);
+    paint_symbol_icon(painter, fluid, source, pal);
+    let h = rect.height() * 0.72;
+    let at = |x: f32, y: f32| bolt.center() + vec2(x, y) * h;
+    // Deux triangles : un polygone creux ne se remplit pas d'un bloc.
+    for t in [
+        [at(0.12, -0.5), at(-0.2, 0.08), at(0.06, 0.08)],
+        [at(-0.12, 0.5), at(0.2, -0.08), at(-0.06, -0.08)],
+    ] {
+        painter.add(egui::Shape::convex_polygon(t.to_vec(), pal.wire, Stroke::NONE));
+    }
+}
+
 /// Ligne de menu : icône du symbole et nom complet.
-fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind) -> egui::Response {
-    let height = 30.0;
+fn component_menu_item(ui: &mut Ui, pal: &Palette, kind: ComponentKind, workspace: Workspace) -> egui::Response {
     let width = ui.available_width().max(260.0);
+    menu_item(ui, pal, kind.label(), width, false, |painter, rect| {
+        paint_params_icon(painter, rect, &kind.default_params().placed_in(workspace), pal);
+    })
+}
+
+/// Ligne de menu d'un espace de travail ; celui du montage est marqué.
+pub fn workspace_menu_item(ui: &mut Ui, pal: &Palette, workspace: Workspace, current: bool) -> egui::Response {
+    menu_item(ui, pal, workspace.label(), 200.0, current, |painter, rect| {
+        workspace_icon(painter, rect, workspace, pal);
+    })
+}
+
+fn menu_item(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    width: f32,
+    current: bool,
+    icon: impl FnOnce(&Painter, Rect),
+) -> egui::Response {
+    let height = 30.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        if resp.hovered() {
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(5), pal.hover);
+        if resp.hovered() || current {
+            let fill = if resp.hovered() { pal.hover } else { pal.accent_soft };
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(5), fill);
         }
-        let icon = egui::Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(40.0, height - 8.0));
-        paint_symbol_icon(ui.painter(), icon, kind, pal);
+        let place = egui::Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(40.0, height - 8.0));
+        icon(ui.painter(), place);
         ui.painter().text(
-            egui::pos2(icon.right() + 10.0, rect.center().y),
+            egui::pos2(place.right() + 10.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            kind.label(),
+            label,
             egui::FontId::proportional(13.5),
-            pal.text,
+            if current { pal.accent } else { pal.text },
         );
     }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current, label));
     resp
 }
 
 /// Familles de composants, puis « Disposer ». Les composants électriques ont
-/// leur onglet (`electrical`), avec un bouton chacun.
+/// leur onglet (`electrical`), avec un bouton chacun ; dans un espace de
+/// travail électrique, les distributeurs et les actionneurs les y suivent, et
+/// ils rejoignent l'onglet Schéma si la fenêtre est assez large.
 fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool, action: &mut Option<Action>) {
-    let SchemaState { workspace, selection } = schema;
-    let shown = |k: ComponentKind| electrical || IN_RIBBON.contains(&k);
-    let families = Family::ALL.into_iter();
-    for family in families.filter(|f| (*f == Family::Electrical) == electrical) {
+    let SchemaState {
+        workspace,
+        selection,
+        width,
+    } = schema;
+    let families: Vec<Family> = if electrical && workspace.is_electrical() {
+        vec![Family::Electrical, Family::Distribution, Family::Actuators]
+    } else {
+        let both = !electrical && schema_shows_electrical(workspace, width);
+        let keep = |f: &Family| both || (*f == Family::Electrical) == electrical;
+        Family::ALL.into_iter().filter(keep).collect()
+    };
+    let in_ribbon: &[ComponentKind] = if electrical { &WITH_ELECTRICAL } else { &IN_RIBBON };
+    let shown = |k: ComponentKind| k.family() == Family::Electrical || in_ribbon.contains(&k);
+    for family in families {
         let kinds: Vec<ComponentKind> = ComponentKind::ALL
             .into_iter()
             // Le raccord en T se pose en piquant une conduite.
@@ -263,7 +355,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool,
             for kind in kinds.iter().filter(|k| shown(**k)) {
                 let p = *pal;
                 let resp = ribbon_button(ui, pal, kind.short_label(), true, |painter, rect| {
-                    paint_symbol_icon(painter, rect, *kind, &p);
+                    paint_params_icon(painter, rect, &kind.default_params().placed_in(workspace), &p);
                 });
                 if resp.on_hover_text(format!("Insérer : {}", kind.label())).clicked() {
                     *action = Some(Action::Insert(*kind));
@@ -272,7 +364,7 @@ fn schema_tab(ui: &mut Ui, pal: &Palette, schema: SchemaState, electrical: bool,
         };
         let menu = kinds.iter().any(|k| !shown(*k)).then_some(|ui: &mut Ui| {
             for kind in &kinds {
-                if component_menu_item(ui, pal, *kind).clicked() {
+                if component_menu_item(ui, pal, *kind, workspace).clicked() {
                     chosen = Some(*kind);
                     ui.close();
                 }
@@ -583,6 +675,19 @@ mod tests {
             .iter()
             .any(|(_, a)| *a == Action::Insert(ComponentKind::DoubleActingCylinder)));
         assert!(search("THEME").iter().any(|(_, a)| *a == Action::ToggleTheme));
+    }
+
+    #[test]
+    fn search_finds_every_workspace() {
+        for (query, w) in [
+            ("espace electrohydraulique", Workspace::ElectroHydraulic),
+            ("espace électro-hydraulique", Workspace::ElectroHydraulic),
+            ("espace électropneumatique", Workspace::ElectroPneumatic),
+            ("espace electro pneumatique", Workspace::ElectroPneumatic),
+        ] {
+            let found: Vec<Action> = search(query).into_iter().map(|(_, a)| a).collect();
+            assert_eq!(found, [Action::SetWorkspace(w)], "{query}");
+        }
     }
 
     #[test]

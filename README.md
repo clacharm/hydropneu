@@ -97,7 +97,17 @@ la couleur montre la pression, ou le potentiel d'un fil.
 
 ### Commande électrique
 
-L'onglet **Électricité** du ruban (dans les deux espaces de travail) pose
+Deux espaces de travail lui sont consacrés : **Électrohydraulique** et
+**Électropneumatique** (carte en haut à gauche, ou recherche « Espace de
+travail »). Ils gardent le fluide, les réglages et le calcul de
+l'hydraulique ou de la pneumatique ; en plus, les composants électriques
+sont sous la main (onglet Électricité ouvert d'emblée, avec distributeurs et
+actionneurs à côté ; sur un écran large, tout tient dans l'onglet Schéma), et
+un distributeur se pose avec des électroaimants : rappel par ressort à deux
+positions, centrage par ressorts à trois. Commande tout ou rien seulement :
+ni distributeur proportionnel, ni servovalve.
+
+L'onglet **Électricité** du ruban (dans tous les espaces de travail) pose
 une alimentation 24 V, des boutons-poussoirs et interrupteurs (contact à
 fermeture NO ou à ouverture NF), des relais (bobine K, et contacts qui
 désignent leur bobine), des fins de course électriques (actionnés par la
@@ -112,7 +122,7 @@ sont marron au + 24 V, bleus au 0 V, gris hors tension, et un
 court-circuit coupe tout. Un clic sur un bouton le tient appuyé, un clic
 sur un interrupteur le bascule.
 
-Exemples : électropneumatique 1 à 4 (commande directe, commande indirecte
+Exemples, ouverts dans leur espace : électropneumatique 1 à 4 (commande directe, commande indirecte
 par relais, marche-arrêt par auto-maintien, aller-retour par fin de
 course) et électrohydraulique 1 à 4 (4/3 à deux bobines, pressostat et
 voyant ; va-et-vient continu par fins de course ; presse à retour au

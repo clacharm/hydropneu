@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{ComponentKind, Params, PortDomain, Workspace};
+use crate::catalog::{ComponentKind, Params, PortDomain, WorkFluid};
 
 /// Identifiant d'un composant, stable dans un circuit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -121,7 +121,7 @@ pub struct Circuit {
     #[serde(default, skip_serializing_if = "crate::settings::Settings::is_default")]
     pub settings: crate::settings::Settings,
     /// Espace de travail (catalogue du ruban) ; omis en hydraulique.
-    #[serde(default, skip_serializing_if = "crate::catalog::Workspace::is_hydraulic")]
+    #[serde(default, skip_serializing_if = "crate::catalog::Workspace::is_default")]
     pub workspace: crate::catalog::Workspace,
 }
 
@@ -276,9 +276,9 @@ impl Circuit {
                 }
             }
         }
-        match self.workspace {
-            Workspace::Pneumatic => PortDomain::Pneumatic,
-            Workspace::Hydraulic => PortDomain::Hydraulic,
+        match self.workspace.fluid() {
+            WorkFluid::Air => PortDomain::Pneumatic,
+            WorkFluid::Oil => PortDomain::Hydraulic,
         }
     }
 
@@ -492,6 +492,30 @@ impl Circuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Workspace;
+
+    /// Une conduite que rien ne fixe prend le fluide de l'espace de travail,
+    /// avec ou sans commande électrique.
+    #[test]
+    fn an_undecided_pipe_takes_the_fluid_of_the_workspace() {
+        for (w, domain) in [
+            (Workspace::Hydraulic, PortDomain::Hydraulic),
+            (Workspace::ElectroHydraulic, PortDomain::Hydraulic),
+            (Workspace::Pneumatic, PortDomain::Pneumatic),
+            (Workspace::ElectroPneumatic, PortDomain::Pneumatic),
+        ] {
+            let mut c = Circuit::new("t");
+            c.workspace = w;
+            let a = c.add(Params::Tee, GridPos::new(0, 0));
+            let b = c.add(Params::Tee, GridPos::new(10, 0));
+            let port = |component, port: &str| PortRef {
+                component,
+                port: port.to_owned(),
+            };
+            c.connect(port(a, "1"), port(b, "2"), vec![]).unwrap();
+            assert_eq!(c.line_domain(&c.connections[0]), domain, "{w:?}");
+        }
+    }
 
     /// La prise d'un pressostat piquée sur un T porte de l'huile, ses fils
     /// de l'électricité.

@@ -229,14 +229,19 @@ pub fn paint_prims(painter: &Painter, prims: &[Prim], map: &dyn Fn(V) -> Pos2, s
 
 /// Icône d'un composant pour le ruban et la palette : son symbole réduit.
 pub fn paint_symbol_icon(painter: &Painter, rect: Rect, kind: ComponentKind, pal: &Palette) {
-    let [x0, y0, x1, y1] = sym::bounds(kind);
+    paint_params_icon(painter, rect, &kind.default_params(), pal);
+}
+
+/// Icône d'un composant réglé ainsi (un distributeur montre ses commandes).
+pub fn paint_params_icon(painter: &Painter, rect: Rect, params: &Params, pal: &Palette) {
+    let [x0, y0, x1, y1] = sym::bounds(params.kind());
     let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
     let scale = (rect.width() / w).min(rect.height() / h).min(4.5);
     let center = vec2((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let origin = rect.center() - center * scale;
     let mut icon_pal = *pal;
     icon_pal.canvas = Color32::TRANSPARENT;
-    let prims = sym::symbol_in(&kind.default_params(), Dynamic::default(), |_| false);
+    let prims = sym::symbol_in(params, Dynamic::default(), |_| false);
     paint_prims(
         painter,
         &prims,
@@ -581,8 +586,8 @@ fn paint_free_ports(painter: &Painter, doc: &Document, tf: &Transform, pal: &Pal
                 } else {
                     pal.error.gamma_multiply(0.8)
                 };
-                let domain = match (spec.domain, doc.circuit.workspace) {
-                    (PortDomain::Fluid, hydropneu_core::Workspace::Pneumatic) => PortDomain::Pneumatic,
+                let domain = match (spec.domain, doc.circuit.workspace.fluid()) {
+                    (PortDomain::Fluid, hydropneu_core::WorkFluid::Air) => PortDomain::Pneumatic,
                     (d, _) => d,
                 };
                 paint_end(painter, at, r, domain, pal.canvas, Stroke::new(1.2_f32, color));

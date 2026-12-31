@@ -8,7 +8,7 @@ pub mod hplus;
 
 use std::fmt;
 
-use hydropneu_core::Circuit;
+use hydropneu_core::{Circuit, Workspace};
 use serde::{Deserialize, Serialize};
 
 pub const MODULE: &str = "hydropneu";
@@ -27,16 +27,29 @@ pub enum FormatError {
     Json(serde_json::Error),
     WrongModule(String),
     TooRecent(u32),
+    /// Montage HYDROPNEU bien formé, mais avec un élément que ce logiciel ne
+    /// connaît pas.
+    Unknown(serde_json::Error),
+    /// Espace de travail que ce logiciel ne connaît pas.
+    UnknownWorkspace(String),
 }
 
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FormatError::Json(e) => write!(f, "fichier illisible : {e}"),
+            FormatError::Json(e) => write!(f, "fichier abîmé, ou qui n'est pas un montage HYDROPNEU ({e})"),
             FormatError::WrongModule(m) => write!(f, "ce fichier est un document du module « {m} »"),
             FormatError::TooRecent(v) => write!(
                 f,
                 "fichier en version {v}, plus récente que ce logiciel (version {VERSION}) : mettre à jour HYDROPNEU"
+            ),
+            FormatError::Unknown(e) => write!(
+                f,
+                "montage qui contient un élément inconnu de ce logiciel, sans doute d'une version plus récente : mettre à jour HYDROPNEU ({e})"
+            ),
+            FormatError::UnknownWorkspace(w) => write!(
+                f,
+                "espace de travail « {w} » inconnu : le fichier vient sans doute d'une version plus récente, mettre à jour HYDROPNEU"
             ),
         }
     }
@@ -62,7 +75,7 @@ pub fn to_string(circuit: &Circuit) -> Result<String, FormatError> {
 
 /// Lit un circuit au format `.hpn`.
 pub fn from_str(text: &str) -> Result<Circuit, FormatError> {
-    let mut file: HpnFile = serde_json::from_str(text)?;
+    let mut file: HpnFile = serde_json::from_str(text).map_err(|e| explain(text, e))?;
     if file.module != MODULE {
         return Err(FormatError::WrongModule(file.module));
     }
@@ -71,6 +84,26 @@ pub fn from_str(text: &str) -> Result<Circuit, FormatError> {
     }
     file.circuit.sort_load_curves();
     Ok(file.circuit)
+}
+
+/// Cause d'un refus : un autre module ou une version plus récente n'ont pas la
+/// même structure, et l'erreur de lecture ne le dirait pas.
+fn explain(text: &str, error: serde_json::Error) -> FormatError {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return error.into();
+    };
+    if let Some(m) = v["module"].as_str().filter(|m| *m != MODULE) {
+        return FormatError::WrongModule(m.to_owned());
+    }
+    if let Some(n) = v["version"].as_u64().filter(|n| *n > u64::from(VERSION)) {
+        return FormatError::TooRecent(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+    let workspace = &v["circuit"]["workspace"];
+    match workspace.as_str() {
+        Some(w) if Workspace::deserialize(workspace).is_err() => FormatError::UnknownWorkspace(w.to_owned()),
+        _ if v["module"] == MODULE => FormatError::Unknown(error),
+        _ => error.into(),
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +158,50 @@ mod tests {
         assert!(matches!(from_str(&other), Err(FormatError::WrongModule(m)) if m == "elen"));
         let newer = text.replace("\"version\": 1", "\"version\": 99");
         assert!(matches!(from_str(&newer), Err(FormatError::TooRecent(99))));
+    }
+
+    /// Chaque espace de travail revient du fichier ; l'hydraulique en est omis,
+    /// comme avant, et un ancien fichier garde le sien.
+    #[test]
+    fn workspaces_survive_the_file() {
+        for w in Workspace::ALL {
+            let mut c = montage1();
+            c.workspace = w;
+            let text = to_string(&c).unwrap();
+            assert_eq!(text.contains("\"workspace\""), w != Workspace::Hydraulic, "{w:?}");
+            assert_eq!(from_str(&text).unwrap(), c, "{w:?}");
+        }
+        let old = |field: &str| {
+            let text = format!(
+                r#"{{"module":"hydropneu","version":1,"circuit":{{"name":"ancien","components":[],"connections":[]{field}}}}}"#
+            );
+            from_str(&text).unwrap().workspace
+        };
+        assert_eq!(old(""), Workspace::Hydraulic);
+        assert_eq!(old(r#","workspace":"pneumatic""#), Workspace::Pneumatic);
+    }
+
+    #[test]
+    fn an_unknown_workspace_is_named() {
+        let mut c = montage1();
+        c.workspace = Workspace::ElectroHydraulic;
+        let text = to_string(&c).unwrap().replace("electro_hydraulic", "thermal");
+        let e = from_str(&text).unwrap_err();
+        assert!(matches!(&e, FormatError::UnknownWorkspace(w) if w == "thermal"), "{e}");
+        assert!(e.to_string().contains("mettre à jour HYDROPNEU"), "{e}");
+        // Une version plus récente se dit telle, même si sa structure a changé.
+        let newer = text.replace("\"version\": 1", "\"version\": 2");
+        assert!(matches!(from_str(&newer), Err(FormatError::TooRecent(2))));
+        let other = text.replace("\"hydropneu\"", "\"elen\"");
+        assert!(matches!(from_str(&other), Err(FormatError::WrongModule(m)) if m == "elen"));
+    }
+
+    #[test]
+    fn an_unknown_component_is_not_called_damaged() {
+        let text = to_string(&montage1()).unwrap().replace("fixed_pump", "servo_pump");
+        let e = from_str(&text).unwrap_err();
+        assert!(matches!(e, FormatError::Unknown(_)), "{e}");
+        assert!(e.to_string().contains("servo_pump"), "{e}");
     }
 
     #[test]
