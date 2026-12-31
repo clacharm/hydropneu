@@ -571,7 +571,7 @@ impl Simulation {
         let end = self.time + dt;
         while self.time < end - 1.0e-12 {
             self.switch_valves();
-            let h = self.h.min(end - self.time).min(self.laws.h_max);
+            let h = self.h.min(end - self.time).min(self.laws.h_max).min(self.next_timer());
             match self.step(h) {
                 Some(iterations) => {
                     self.time += h;
@@ -634,7 +634,7 @@ impl Simulation {
             .filter(|e| e.params.kind().family() == crate::catalog::Family::Electrical)
             .map(|e| (e.id, &e.params))
             .collect();
-        self.elec = elec::solve(&self.wiring, &parts, sensed, &self.elec);
+        self.elec = elec::solve(&self.wiring, &parts, sensed, &self.elec, self.time);
     }
 
     /// Manœuvre les distributeurs pilotés, à galet ou à électroaimant d'après
@@ -1357,6 +1357,26 @@ impl Simulation {
     /// Bobine (relais, distributeur) ou voyant alimenté.
     pub fn energized(&self, id: ComponentId) -> bool {
         self.elec.energized.contains(&id)
+    }
+
+    /// Temps restant d'une temporisation en cours (s) ; `None` si le relais
+    /// n'attend rien.
+    pub fn timer_remaining_s(&self, id: ComponentId) -> Option<f64> {
+        let start = *self.elec.timers.get(&id)?;
+        let el = self.elements.iter().find(|e| e.id == id)?;
+        let Params::TimerCoil { delay_s, .. } = el.params else {
+            return None;
+        };
+        Some(start + delay_s - self.time).filter(|t| *t > 1.0e-9)
+    }
+
+    /// Temps jusqu'à la prochaine échéance de temporisation (s) : le pas de
+    /// calcul ne la dépasse pas.
+    fn next_timer(&self) -> f64 {
+        let timers = self.elec.timers.keys();
+        timers
+            .filter_map(|id| self.timer_remaining_s(*id))
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// Contact fermé (bouton, contact de relais, capteur).

@@ -528,6 +528,10 @@ fn paint_instrument_values(
                     .map_or("—".to_owned(), |(a, w)| format!("{} ° · {} °/s", fr(a, 0), fr(w, 0)));
                 (text, pal.accent)
             }
+            ComponentKind::TimerCoil => match run.engine.timer_remaining_s(c.id) {
+                Some(s) => (format!("reste {} s", fr(s, 1)), pal.accent),
+                None => continue,
+            },
             ComponentKind::Load => {
                 let text = run
                     .engine
@@ -738,7 +742,9 @@ fn elec_active(doc: &Document, c: &Component) -> bool {
         Params::RelayContact { normally_open, .. }
         | Params::LimitSwitch { normally_open, .. }
         | Params::PressureSwitch { normally_open, .. } => run.engine.contact_closed(c.id) == normally_open,
-        Params::RelayCoil | Params::SolenoidCoil { .. } | Params::Lamp => run.engine.energized(c.id),
+        Params::RelayCoil | Params::TimerCoil { .. } | Params::SolenoidCoil { .. } | Params::Lamp => {
+            run.engine.energized(c.id)
+        }
         _ => false,
     }
 }
@@ -1027,6 +1033,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, doc: &mut Document) -> Response {
             }),
             valve_shift: doc.valve_shifts.get(&c.id).copied().unwrap_or(0.0),
             active: elec_active(doc, c),
+            ..Dynamic::default()
         };
         paint_component(
             &painter,

@@ -9,7 +9,7 @@ pub mod svg;
 
 use hydropneu_core::{
     Circuit, Command, Component, ComponentKind, Connection, Controls, GridPos, Params, PneuCenter, Rotation, Side,
-    ValveCenter, ValvePosition,
+    TimerMode, ValveCenter, ValvePosition,
 };
 
 /// Point dans le repère local, en pas de grille.
@@ -85,6 +85,8 @@ pub struct Dynamic {
     /// Partie électrique : contact actionné (bouton appuyé, relais
     /// alimenté, capteur atteint), bobine ou voyant alimenté.
     pub active: bool,
+    /// Contact d'un relais temporisé : sens de sa temporisation.
+    pub timer: Option<TimerMode>,
 }
 
 /// Coulissement qui amène la case active d'un distributeur sous ses orifices
@@ -189,6 +191,24 @@ fn contact(normally_open: bool, actuated: bool, out: &mut Vec<Prim>) -> f32 {
 /// Commande d'un contact : trait mixte de la lame vers la gauche.
 fn contact_link(blade_x: f32, to: f32, out: &mut Vec<Prim>) {
     out.push(seg([blade_x, 0.0], [to, 0.0], Line::Dashed));
+}
+
+/// Retard d'un contact : double trait de la lame à un arc, ouvert du côté
+/// vers lequel le mouvement est retardé (CEI 60617, « action retardée »).
+/// Dessin recoupé sur trois documents publics (symboles CEI 60617 de Maxem,
+/// aide AutoCAD Electrical, cours de temporisation du LP Alfred-de-Musset).
+fn contact_delay(blade_x: f32, mode: TimerMode, out: &mut Vec<Prim>) {
+    use std::f32::consts::PI;
+    let (apex, pts) = match mode {
+        // « ( » : retard quand la lame part vers la droite (travail).
+        TimerMode::OnDelay => (-3.2, arc([-2.2, 0.0], 1.0, PI * 2.0 / 3.0, PI * 4.0 / 3.0)),
+        // « ) » : retard quand elle revient vers la gauche (repos).
+        TimerMode::OffDelay => (-2.5, arc([-3.5, 0.0], 1.0, -PI / 3.0, PI / 3.0)),
+    };
+    out.push(polyline(&pts, Line::Normal));
+    for y in [-0.25, 0.25] {
+        out.push(seg([blade_x, y], [apex, y], Line::Thin));
+    }
 }
 
 /// Bobine (relais, électroaimant) ou charge rectangulaire entre A1 et A2.
@@ -441,11 +461,32 @@ pub fn shown_tag(circuit: &Circuit, c: &Component) -> String {
         Params::RelayContact { relay: Some(k), .. } => {
             circuit.component(k).map_or_else(|| c.tag.clone(), |k| k.tag.clone())
         }
+        // Durée réglée à côté du repère : « KT1 · 3 s ».
+        Params::TimerCoil { delay_s, .. } => {
+            let s = format!("{delay_s:.2}");
+            let s = s.trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+            format!("{} · {s} s", c.tag)
+        }
         _ => c.tag.clone(),
     }
 }
 
+/// Temporisation d'un contact : celle du relais qu'il désigne.
+fn contact_timer(circuit: &Circuit, c: &Component) -> Option<TimerMode> {
+    let Params::RelayContact { relay: Some(k), .. } = c.params else {
+        return None;
+    };
+    match circuit.component(k)?.params {
+        Params::TimerCoil { mode, .. } => Some(mode),
+        _ => None,
+    }
+}
+
 pub fn component_symbol(circuit: &Circuit, c: &Component, dynamic: Dynamic) -> Vec<Prim> {
+    let dynamic = Dynamic {
+        timer: contact_timer(circuit, c),
+        ..dynamic
+    };
     symbol_in(&c.params, dynamic, |port| {
         circuit.is_connected(&hydropneu_core::PortRef::new(c.id, port))
     })
@@ -623,7 +664,10 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             }
         }
         Params::RelayContact { normally_open, .. } => {
-            contact(*normally_open, dynamic.active, &mut out);
+            let x = contact(*normally_open, dynamic.active, &mut out);
+            if let Some(mode) = dynamic.timer {
+                contact_delay(x, mode, &mut out);
+            }
         }
         Params::LimitSwitch { normally_open, .. } => {
             let x = contact(*normally_open, dynamic.active, &mut out);
@@ -647,6 +691,20 @@ pub fn symbol(params: &Params, dynamic: Dynamic) -> Vec<Prim> {
             out.push(seg([-4.5, 0.0], [-3.6, 0.0], Line::Normal));
         }
         Params::RelayCoil => coil(dynamic.active, &mut out),
+        Params::TimerCoil { mode, .. } => {
+            coil(dynamic.active, &mut out);
+            // Case barrée d'une croix : retard à l'enclenchement ; case
+            // noire : retard au déclenchement (CEI 60617, mêmes documents que
+            // `contact_delay`).
+            match mode {
+                TimerMode::OnDelay => {
+                    out.push(seg([-0.9, -1.1], [-0.9, 1.1], Line::Normal));
+                    out.push(seg([-1.8, -1.1], [-0.9, 1.1], Line::Thin));
+                    out.push(seg([-1.8, 1.1], [-0.9, -1.1], Line::Thin));
+                }
+                TimerMode::OffDelay => out.push(rect([-1.8, -1.1], [-0.9, 1.1], Line::Normal, Some(Paint::Ink))),
+            }
+        }
         Params::SolenoidCoil { .. } => {
             coil(dynamic.active, &mut out);
             out.push(seg([-1.8, 1.1], [1.8, -1.1], Line::Thin));
@@ -1404,8 +1462,8 @@ pub fn port_offset(kind: ComponentKind, port: &str) -> Option<V> {
         (K::ManualSwitch | K::RelayContact | K::LimitSwitch | K::PressureSwitch, "1") => [0.0, -3.0],
         (K::ManualSwitch | K::RelayContact | K::LimitSwitch | K::PressureSwitch, "2") => [0.0, 3.0],
         (K::PressureSwitch, "p") => [-4.5, 0.0],
-        (K::RelayCoil | K::SolenoidCoil | K::Lamp, "A1") => [0.0, -3.0],
-        (K::RelayCoil | K::SolenoidCoil | K::Lamp, "A2") => [0.0, 3.0],
+        (K::RelayCoil | K::TimerCoil | K::SolenoidCoil | K::Lamp, "A1") => [0.0, -3.0],
+        (K::RelayCoil | K::TimerCoil | K::SolenoidCoil | K::Lamp, "A2") => [0.0, 3.0],
         (K::PowerSupply, "+") => [0.0, -3.0],
         (K::PowerSupply, "0V") => [0.0, 3.0],
         _ => return None,
@@ -1460,7 +1518,7 @@ pub fn bounds(kind: ComponentKind) -> [f32; 4] {
         K::ManualSwitch | K::LimitSwitch => [-3.9, -3.0, 1.4, 3.0],
         K::RelayContact => [-1.4, -3.0, 1.4, 3.0],
         K::PressureSwitch => [-4.5, -3.0, 1.4, 3.0],
-        K::RelayCoil | K::SolenoidCoil => [-1.8, -3.0, 1.8, 3.0],
+        K::RelayCoil | K::TimerCoil | K::SolenoidCoil => [-1.8, -3.0, 1.8, 3.0],
         K::Lamp => [-1.4, -3.0, 1.4, 3.0],
     }
 }

@@ -2,8 +2,8 @@
 //! pneumatiques (docs/CADRAGE.md §3.4).
 
 use crate::catalog::{
-    Cam, CoilSide, Command, ComponentKind as K, ControlPreset, Controls, Params, Side, ValveCenter, ValvePosition,
-    Workspace,
+    Cam, CoilSide, Command, ComponentKind as K, ControlPreset, Controls, Params, Side, TimerMode, ValveCenter,
+    ValvePosition, Workspace,
 };
 use crate::circuit::{Circuit, ComponentId, GridPos, PortRef, Rotation};
 use crate::load::LoadLaw;
@@ -312,10 +312,11 @@ pub enum Example {
     Electrohydraulique2,
     Electrohydraulique3,
     Electrohydraulique4,
+    Electrohydraulique5,
 }
 
 impl Example {
-    pub const ALL: [Example; 19] = [
+    pub const ALL: [Example; 20] = [
         Example::Montage1,
         Example::Hydraulique2,
         Example::Hydraulique3,
@@ -335,6 +336,7 @@ impl Example {
         Example::Electrohydraulique2,
         Example::Electrohydraulique3,
         Example::Electrohydraulique4,
+        Example::Electrohydraulique5,
     ];
 
     pub fn label(self) -> &'static str {
@@ -358,6 +360,7 @@ impl Example {
             Example::Electrohydraulique2 => "Électrohydraulique 2 — va-et-vient continu par fins de course",
             Example::Electrohydraulique3 => "Électrohydraulique 3 — presse, retour au pressostat",
             Example::Electrohydraulique4 => "Électrohydraulique 4 — pompe à vide au repos, relais verrouillés",
+            Example::Electrohydraulique5 => "Électrohydraulique 5 — serrage maintenu 3 s par un relais temporisé",
         }
     }
 
@@ -382,6 +385,7 @@ impl Example {
             Example::Electrohydraulique2 => electrohydraulique2(),
             Example::Electrohydraulique3 => electrohydraulique3(),
             Example::Electrohydraulique4 => electrohydraulique4(),
+            Example::Electrohydraulique5 => electrohydraulique5(),
         }
     }
 }
@@ -1173,6 +1177,81 @@ pub fn electrohydraulique4() -> Circuit {
     let back = contact(&mut c, g(102, -14), k2, true);
     ladder.plus(&mut c, p(back, "1"), 102);
     wires(&mut c, vec![(p(back, "2"), p(y3, "A1"), vec![g(102, -9), g(96, -9)])]);
+    c
+}
+
+/// Électrohydraulique 5 : serrage minuté. S2 fait avancer le mors (K1 se
+/// maintient) ; il serre la pièce à 60 mm, la pression monte, et à 80 bar le
+/// pressostat B1 alimente le relais temporisé KT1. L'effort est tenu 3 s, au
+/// tarage du limiteur ; puis le contact de KT1 appelle K2 : K1 retombe, le
+/// mors recule jusqu'à B2. Si la pression retombe avant la fin (S1, arrêt),
+/// la temporisation repart de zéro au serrage suivant.
+pub fn electrohydraulique5() -> Circuit {
+    let mut c = Circuit::new("Électrohydraulique 5");
+    c.workspace = Workspace::ElectroHydraulic;
+    let tee = power_unit(&mut c, K::FixedPump.default_params());
+    let (cylinder, valve) = solenoid_axis(&mut c, tee, ValveCenter::Tandem);
+    let part = Params::Load {
+        cylinder: Some(cylinder),
+        law: LoadLaw::Stop {
+            position_mm: 60.0,
+            stiffness_n_mm: 20_000.0,
+        },
+    };
+    c.add(part, g(0, -34));
+    c.place_loads();
+    let tee_cap = c.add(Params::Tee, g(18, -12));
+    // KT1 : serrage atteint.
+    let b1 = c.add(
+        Params::PressureSwitch {
+            set_pressure_bar: 80.0,
+            normally_open: true,
+        },
+        g(46, -24),
+    );
+    for (a, b, way) in [
+        (p(valve, "A"), p(tee_cap, "1"), vec![]),
+        (p(tee_cap, "2"), p(cylinder, "cap"), vec![g(18, -15)]),
+        (p(tee_cap, "3"), p(b1, "p"), vec![g(36, -12), g(36, -24)]),
+    ] {
+        c.connect(a, b, way).expect("électrohydraulique 5");
+    }
+    let ladder = Ladder::new(&mut c, 112, -40);
+    let timer = c.add(
+        Params::TimerCoil {
+            mode: TimerMode::OnDelay,
+            delay_s: 3.0,
+        },
+        g(46, -4),
+    );
+    ladder.column(&mut c, 46, &[b1], timer);
+    // K2 : recul, appelé par KT1, relâché tige rentrée.
+    let k2 = c.add(Params::RelayCoil, g(60, -4));
+    let elapsed = contact(&mut c, g(60, -24), timer, true);
+    let b2 = limit(&mut c, g(60, -14), cylinder, false, false);
+    ladder.column(&mut c, 60, &[elapsed, b2], k2);
+    let hold = contact(&mut c, g(66, -24), k2, true);
+    ladder.plus(&mut c, p(hold, "1"), 66);
+    wires(&mut c, vec![(p(hold, "2"), p(b2, "1"), vec![g(66, -19), g(60, -19)])]);
+    // K1 : avance et serrage.
+    let stop = button(&mut c, g(78, -34), false);
+    let start = button(&mut c, g(78, -24), true);
+    let not_back = contact(&mut c, g(78, -14), k2, false);
+    let k1 = c.add(Params::RelayCoil, g(78, -4));
+    ladder.column(&mut c, 78, &[stop, start, not_back], k1);
+    let hold = contact(&mut c, g(84, -24), k1, true);
+    wires(
+        &mut c,
+        vec![
+            (p(stop, "2"), p(hold, "1"), vec![g(78, -29), g(84, -29)]),
+            (p(hold, "2"), p(not_back, "1"), vec![g(84, -19), g(78, -19)]),
+        ],
+    );
+    let [y1, y2] = two_coils(&mut c, valve, 94, 104);
+    for (x, relay, y) in [(94, k1, y1), (104, k2, y2)] {
+        let on = contact(&mut c, g(x, -14), relay, true);
+        ladder.column(&mut c, x, &[on], y);
+    }
     c
 }
 

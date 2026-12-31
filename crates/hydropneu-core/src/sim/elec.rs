@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog::{Params, PortDomain};
+use crate::catalog::{Params, PortDomain, TimerMode};
 use crate::circuit::{Circuit, ComponentId, PortRef};
 
 /// Relais qui battent (montage oscillant) : on garde le dernier état.
@@ -104,7 +104,8 @@ impl Wiring {
 /// État de la partie commande après un calcul.
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
-    /// Relais dont la bobine est alimentée.
+    /// Relais dont les contacts sont basculés : bobine alimentée, ou
+    /// temporisation écoulée (ou en cours) d'un relais temporisé.
     pub relays: HashSet<ComponentId>,
     /// Charges alimentées : bobines de relais et de distributeurs, voyants.
     pub energized: HashSet<ComponentId>,
@@ -116,6 +117,32 @@ pub(super) struct State {
     pub potential: Vec<Potential>,
     /// Le + touche le 0 V par des contacts fermés : rien n'est alimenté.
     pub short: bool,
+    /// Temporisations commencées : instant de départ (temps simulé, s).
+    pub timers: HashMap<ComponentId, f64>,
+}
+
+/// Tolérance sur l'échéance d'une temporisation (s) : le pas de calcul
+/// s'arrête dessus, aux arrondis près.
+const TIMER_EPSILON: f64 = 1.0e-9;
+
+/// Contacts d'un relais temporisé basculés ou non à l'instant `now`. `start` :
+/// départ de la temporisation, effacé dès que la bobine change d'état.
+fn timer_output(mode: TimerMode, delay_s: f64, on: bool, was_out: bool, start: &mut Option<f64>, now: f64) -> bool {
+    let mut elapsed = || now - *start.get_or_insert(now) >= delay_s - TIMER_EPSILON;
+    match (mode, on) {
+        (TimerMode::OnDelay, true) => elapsed(),
+        (TimerMode::OffDelay, false) if was_out => {
+            let out = !elapsed();
+            if !out {
+                *start = None;
+            }
+            out
+        }
+        (_, on) => {
+            *start = None;
+            on && mode == TimerMode::OffDelay
+        }
+    }
 }
 
 /// Contact fermé ou non, d'après les relais et les capteurs actuels.
@@ -140,14 +167,17 @@ fn contact_closed(
 }
 
 /// Résout la logique des contacts ; `previous` donne l'état des relais au
-/// pas précédent (mémoire d'un auto-maintien).
+/// pas précédent (mémoire d'un auto-maintien, temporisations), `now` le temps
+/// simulé (s).
 pub(super) fn solve(
     wiring: &Wiring,
     parts: &[(ComponentId, &Params)],
     sensed: HashSet<ComponentId>,
     previous: &State,
+    now: f64,
 ) -> State {
     let mut relays = previous.relays.clone();
+    let mut timers = previous.timers.clone();
     let mut state = State::default();
     for _ in 0..MAX_PASSES {
         let mut parent: Vec<usize> = (0..wiring.count).collect();
@@ -175,7 +205,10 @@ pub(super) fn solve(
         let mut energized = HashSet::new();
         if !short {
             for &(id, params) in parts {
-                if !matches!(params, Params::RelayCoil | Params::SolenoidCoil { .. } | Params::Lamp) {
+                if !matches!(
+                    params,
+                    Params::RelayCoil | Params::TimerCoil { .. } | Params::SolenoidCoil { .. } | Params::Lamp
+                ) {
                     continue;
                 }
                 let Some((a, b)) = wiring.pair(id, "A1", "A2") else {
@@ -187,11 +220,23 @@ pub(super) fn solve(
                 }
             }
         }
-        let next: HashSet<ComponentId> = parts
-            .iter()
-            .filter(|(id, p)| matches!(p, Params::RelayCoil) && energized.contains(id))
-            .map(|(id, _)| *id)
-            .collect();
+        let mut next = HashSet::new();
+        for &(id, params) in parts {
+            let on = energized.contains(&id);
+            let out = match *params {
+                Params::RelayCoil => on,
+                Params::TimerCoil { mode, delay_s } => {
+                    let mut start = timers.remove(&id);
+                    let out = timer_output(mode, delay_s, on, relays.contains(&id), &mut start, now);
+                    timers.extend(start.map(|s| (id, s)));
+                    out
+                }
+                _ => false,
+            };
+            if out {
+                next.insert(id);
+            }
+        }
         let potential = (0..wiring.count)
             .map(|n| {
                 let r = find(&mut parent, n);
@@ -212,6 +257,7 @@ pub(super) fn solve(
             sensed: sensed.clone(),
             potential,
             short,
+            timers: timers.clone(),
         };
         if stable {
             break;

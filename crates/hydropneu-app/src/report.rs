@@ -662,6 +662,9 @@ fn component_settings(circuit: &Circuit, c: &hydropneu_core::Component) -> Strin
         };
         lines.push(format!("Commande : {} / {}", side(&k.left), side(&k.right)));
     }
+    if let Params::TimerCoil { mode, .. } = &c.params {
+        lines.push(format!("Temporisé {}", mode.label()));
+    }
     if let Params::Load { law, .. } = &c.params {
         lines.push(format!("Type : {}", law.label()));
         if let hydropneu_core::LoadLaw::Curve { points } = law {

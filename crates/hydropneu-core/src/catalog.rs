@@ -63,6 +63,7 @@ pub enum ComponentKind {
     PowerSupply,
     ManualSwitch,
     RelayCoil,
+    TimerCoil,
     RelayContact,
     LimitSwitch,
     PressureSwitch,
@@ -335,7 +336,7 @@ const PRESSURE_SWITCH_PORTS: &[PortSpec] = &[
 const LOGIC_PORTS: &[PortSpec] = &[air("a", "entrée a"), air("b", "entrée b"), air("out", "sortie")];
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 57] = [
+    pub const ALL: [ComponentKind; 58] = [
         ComponentKind::ElectricMotor,
         ComponentKind::ThermalEngine,
         ComponentKind::FixedPump,
@@ -388,6 +389,7 @@ impl ComponentKind {
         ComponentKind::PowerSupply,
         ComponentKind::ManualSwitch,
         ComponentKind::RelayCoil,
+        ComponentKind::TimerCoil,
         ComponentKind::RelayContact,
         ComponentKind::LimitSwitch,
         ComponentKind::PressureSwitch,
@@ -449,6 +451,7 @@ impl ComponentKind {
             ComponentKind::PowerSupply => "Alimentation 24 V",
             ComponentKind::ManualSwitch => "Bouton-poussoir ou interrupteur",
             ComponentKind::RelayCoil => "Bobine de relais",
+            ComponentKind::TimerCoil => "Bobine de relais temporisé",
             ComponentKind::RelayContact => "Contact de relais",
             ComponentKind::LimitSwitch => "Fin de course électrique",
             ComponentKind::PressureSwitch => "Pressostat",
@@ -512,6 +515,7 @@ impl ComponentKind {
             ComponentKind::PowerSupply => "Alimentation\n24 V",
             ComponentKind::ManualSwitch => "Bouton,\ninterrupteur",
             ComponentKind::RelayCoil => "Bobine\nde relais",
+            ComponentKind::TimerCoil => "Relais\ntemporisé",
             ComponentKind::RelayContact => "Contact\nde relais",
             ComponentKind::LimitSwitch => "Fin de\ncourse",
             ComponentKind::PressureSwitch => "Pressostat",
@@ -572,6 +576,7 @@ impl ComponentKind {
             ComponentKind::PowerSupply => "G",
             ComponentKind::ManualSwitch => "S",
             ComponentKind::RelayCoil => "K",
+            ComponentKind::TimerCoil => "KT",
             ComponentKind::RelayContact => "C",
             ComponentKind::LimitSwitch | ComponentKind::PressureSwitch => "B",
             ComponentKind::SolenoidCoil => "Y",
@@ -626,6 +631,7 @@ impl ComponentKind {
             K::PowerSupply
             | K::ManualSwitch
             | K::RelayCoil
+            | K::TimerCoil
             | K::RelayContact
             | K::LimitSwitch
             | K::PressureSwitch
@@ -681,7 +687,7 @@ impl ComponentKind {
             K::ShuttleValve | K::TwoPressureValve => LOGIC_PORTS,
             K::PowerSupply => SUPPLY_PORTS,
             K::ManualSwitch | K::RelayContact | K::LimitSwitch => CONTACT_PORTS,
-            K::RelayCoil | K::SolenoidCoil | K::Lamp => COIL_PORTS,
+            K::RelayCoil | K::TimerCoil | K::SolenoidCoil | K::Lamp => COIL_PORTS,
             K::PressureSwitch => PRESSURE_SWITCH_PORTS,
         }
     }
@@ -864,6 +870,10 @@ impl ComponentKind {
                 actuated: false,
             },
             K::RelayCoil => Params::RelayCoil,
+            K::TimerCoil => Params::TimerCoil {
+                mode: TimerMode::OnDelay,
+                delay_s: 3.0,
+            },
             K::RelayContact => Params::RelayContact {
                 relay: None,
                 normally_open: true,
@@ -1190,6 +1200,30 @@ impl ControlPreset {
     }
 }
 
+/// Sens de la temporisation d'un relais.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerMode {
+    /// Au travail : les contacts basculent après la durée, bobine alimentée
+    /// sans coupure ; ils reviennent aussitôt à la coupure.
+    #[default]
+    OnDelay,
+    /// Au repos : les contacts basculent aussitôt et reviennent quand la
+    /// bobine est restée hors tension toute la durée.
+    OffDelay,
+}
+
+impl TimerMode {
+    pub const ALL: [TimerMode; 2] = [TimerMode::OnDelay, TimerMode::OffDelay];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimerMode::OnDelay => "au travail (retard à l'enclenchement)",
+            TimerMode::OffDelay => "au repos (retard au déclenchement)",
+        }
+    }
+}
+
 /// Côté d'un distributeur que manœuvre une bobine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1469,7 +1503,13 @@ pub enum Params {
     },
     /// Bobine de relais (K) : ses contacts la désignent.
     RelayCoil,
-    /// Contact d'un relais, ouvert (NO) ou fermé (NF) au repos.
+    /// Bobine de relais temporisé (KT) : tous ses contacts sont temporisés.
+    TimerCoil {
+        mode: TimerMode,
+        delay_s: f64,
+    },
+    /// Contact d'un relais, ouvert (NO) ou fermé (NF) au repos ; temporisé
+    /// s'il désigne une bobine de relais temporisé.
     RelayContact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         relay: Option<ComponentId>,
@@ -1579,6 +1619,7 @@ impl Params {
             Params::PowerSupply => K::PowerSupply,
             Params::ManualSwitch { .. } => K::ManualSwitch,
             Params::RelayCoil => K::RelayCoil,
+            Params::TimerCoil { .. } => K::TimerCoil,
             Params::RelayContact { .. } => K::RelayContact,
             Params::LimitSwitch { .. } => K::LimitSwitch,
             Params::PressureSwitch { .. } => K::PressureSwitch,
@@ -1768,6 +1809,7 @@ impl Params {
             Params::PressureSwitch { set_pressure_bar, .. } => {
                 vec![field("Seuil", "bar", set_pressure_bar, 0.1, 400.0)]
             }
+            Params::TimerCoil { delay_s, .. } => vec![field("Temporisation", "s", delay_s, 0.1, 3600.0)],
             Params::SuctionCup {
                 diameter_mm,
                 load_mass_kg,
