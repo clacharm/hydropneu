@@ -721,3 +721,200 @@ fn the_mode_can_change_while_running() {
     assert!(b.until_switch(&mut sim, 0.01, 1.0).unwrap() < 1e-6);
     assert_eq!(sim.timer_remaining_s(b.timer), None);
 }
+
+/// Montage à relais réduit à ses bornes : `(a, borne, b, borne)`.
+struct Net {
+    c: Circuit,
+    g0: ComponentId,
+}
+
+impl Net {
+    fn new() -> Self {
+        let mut c = Circuit::new("relais");
+        let g0 = c.add(Params::PowerSupply, crate::circuit::GridPos::new(0, 0));
+        Net { c, g0 }
+    }
+
+    fn add(&mut self, params: Params) -> ComponentId {
+        let x = 10 * self.c.components.len() as i32;
+        self.c.add(params, crate::circuit::GridPos::new(x, 0))
+    }
+
+    /// Bobine dont A2 est au 0 V.
+    fn coil(&mut self, params: Params) -> ComponentId {
+        let id = self.add(params);
+        self.wire(id, "A2", self.g0, "0V");
+        id
+    }
+
+    fn wire(&mut self, a: ComponentId, pa: &str, b: ComponentId, pb: &str) {
+        self.c
+            .connect(PortRef::new(a, pa), PortRef::new(b, pb), vec![])
+            .unwrap();
+    }
+
+    /// Bouton NO entre le + et les bobines `to`.
+    fn button(&mut self, to: &[ComponentId]) -> ComponentId {
+        let s = self.add(K::ManualSwitch.default_params());
+        self.wire(self.g0, "+", s, "1");
+        for id in to {
+            self.wire(s, "2", *id, "A1");
+        }
+        s
+    }
+
+    /// Contact de `relay` entre le + et la bobine `to`.
+    fn feed(&mut self, relay: ComponentId, normally_open: bool, to: ComponentId) -> ComponentId {
+        let relay = Some(relay);
+        let k = self.add(Params::RelayContact { relay, normally_open });
+        self.wire(self.g0, "+", k, "1");
+        self.wire(k, "2", to, "A1");
+        k
+    }
+
+    fn timer(&mut self, mode: TimerMode, delay_s: f64) -> ComponentId {
+        self.coil(Params::TimerCoil { mode, delay_s })
+    }
+}
+
+/// K1 et KT1 (au repos) sur le même bouton : KT1 reprend K3 au moment où K1
+/// l'abandonne, l'auto-maintien de K3 tient. De même au relâché, avec KT1 au
+/// travail déjà basculé.
+#[test]
+fn a_timer_switches_at_once_with_the_other_relays() {
+    for mode in TimerMode::ALL {
+        let mut n = Net::new();
+        let (k1, k3) = (n.coil(Params::RelayCoil), n.coil(Params::RelayCoil));
+        let timer = n.timer(mode, 1.0);
+        let s1 = n.button(&[k1, timer]);
+        let s3 = n.button(&[k3]);
+        let off = mode == TimerMode::OffDelay;
+        // Maintien de K3 : son NO, puis K1 et KT1 en parallèle, l'un des deux
+        // toujours fermé.
+        let hold = n.feed(k3, true, k3);
+        let [a, b] = [(k1, !off), (timer, off)].map(|(relay, normally_open)| {
+            let relay = Some(relay);
+            n.add(Params::RelayContact { relay, normally_open })
+        });
+        n.c.connections.retain(|w| w.b.component != hold || w.b.port != "1");
+        for k in [a, b] {
+            n.wire(n.g0, "+", k, "1");
+            n.wire(k, "2", hold, "1");
+        }
+        let mut c = n.c;
+        let mut sim = Simulation::new(&c);
+        press(&mut c, s1, !off);
+        run(&mut sim, &mut c, 1.5);
+        press(&mut c, s3, true);
+        run(&mut sim, &mut c, 0.1);
+        press(&mut c, s3, false);
+        run(&mut sim, &mut c, 0.1);
+        assert!(sim.energized(k3), "{mode:?} : K3 ne se maintient pas");
+        press(&mut c, s1, off);
+        run(&mut sim, &mut c, 0.1);
+        assert!(sim.energized(k3), "{mode:?} : K3 est retombé");
+    }
+}
+
+/// KT2 passe de K1 à KT1 au même instant : sa durée continue.
+#[test]
+fn a_transfer_to_another_timer_does_not_reset_the_delay() {
+    let mut n = Net::new();
+    let k1 = n.coil(Params::RelayCoil);
+    let first = n.timer(TimerMode::OffDelay, 5.0);
+    let second = n.timer(TimerMode::OnDelay, 2.0);
+    let s1 = n.button(&[k1, first]);
+    n.feed(k1, false, second);
+    n.feed(first, true, second);
+    let mut c = n.c;
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 1.5);
+    press(&mut c, s1, true);
+    run(&mut sim, &mut c, 0.1);
+    let left = sim.timer_remaining_s(second).unwrap();
+    assert!((left - 0.4).abs() < 1e-6, "reste {left} s");
+    // Et dans l'autre sens, une fois KT2 basculé.
+    run(&mut sim, &mut c, 1.0);
+    press(&mut c, s1, false);
+    run(&mut sim, &mut c, 0.1);
+    assert!(sim.energized(second));
+    assert_eq!(sim.timer_remaining_s(second), None);
+}
+
+/// KT1 bascule et, par son propre contact, passe de K1 à K2 : il reste basculé.
+#[test]
+fn a_timer_can_move_its_own_supply() {
+    let mut n = Net::new();
+    let (k1, k2) = (n.coil(Params::RelayCoil), n.coil(Params::RelayCoil));
+    let timer = n.timer(TimerMode::OnDelay, 1.0);
+    n.feed(k2, false, k1);
+    let out = n.feed(timer, true, k2);
+    n.feed(k1, true, timer);
+    n.feed(k2, true, timer);
+    let mut c = n.c;
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 0.9);
+    assert!(!sim.contact_closed(out));
+    run(&mut sim, &mut c, 0.2);
+    for _ in 0..50 {
+        run(&mut sim, &mut c, 0.01);
+        assert!(sim.contact_closed(out) && sim.energized(k2) && !sim.energized(k1));
+        assert_eq!(sim.timer_remaining_s(timer), None);
+    }
+}
+
+/// KT1 basculé se coupe lui-même au relâché de S1 : il retombe et recompte.
+#[test]
+fn a_timer_feeding_itself_through_its_break_contact_counts_again() {
+    let mut n = Net::new();
+    let timer = n.timer(TimerMode::OnDelay, 1.0);
+    let s1 = n.button(&[timer]);
+    let nc = n.feed(timer, false, timer);
+    let mut c = n.c;
+    press(&mut c, s1, true);
+    let mut sim = Simulation::new(&c);
+    run(&mut sim, &mut c, 1.5);
+    assert!(!sim.contact_closed(nc));
+    press(&mut c, s1, false);
+    run(&mut sim, &mut c, 0.25);
+    assert!(sim.contact_closed(nc) && sim.energized(timer));
+    let left = sim.timer_remaining_s(timer).unwrap();
+    assert!((left - 0.75).abs() < 1e-6, "reste {left} s");
+}
+
+/// K1 se coupe par son propre NF et bat sans fin. Une bobine KT alimentée par
+/// un de ses contacts n'est ni alimentée ni coupée assez longtemps : au
+/// travail elle ne bascule pas, au repos elle ne retombe pas.
+#[test]
+fn a_chattering_relay_never_completes_a_delay() {
+    for mode in TimerMode::ALL {
+        for normally_open in [true, false] {
+            let mut n = Net::new();
+            let k1 = n.coil(Params::RelayCoil);
+            let timer = n.timer(mode, 0.5);
+            let s1 = n.add(K::ManualSwitch.default_params());
+            let relay = Some(k1);
+            let nc = n.add(Params::RelayContact {
+                relay,
+                normally_open: false,
+            });
+            n.wire(n.g0, "+", s1, "1");
+            n.wire(s1, "2", nc, "1");
+            n.wire(nc, "2", k1, "A1");
+            let direct = n.button(&[timer]);
+            let via = n.feed(k1, normally_open, timer);
+            let lamp = n.coil(Params::Lamp);
+            let out = n.feed(timer, true, lamp);
+            let off = mode == TimerMode::OffDelay;
+            let mut c = n.c;
+            let mut sim = Simulation::new(&c);
+            // Au repos, KT1 est d'abord basculé.
+            press(&mut c, direct, off);
+            press(&mut c, s1, true);
+            run(&mut sim, &mut c, 0.1);
+            press(&mut c, direct, false);
+            run(&mut sim, &mut c, 2.0);
+            assert_eq!(sim.contact_closed(out), off, "{mode:?}, NO {normally_open}, {via:?}");
+        }
+    }
+}

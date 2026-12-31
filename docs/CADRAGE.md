@@ -809,5 +809,8 @@ Réglé le 16/12/2026 :
    Relais temporisé (KT) ajouté le 31/12/2026 : au travail ou au repos,
    durée comptée en temps simulé, pas de calcul arrêté sur l'échéance
    (durée exacte quel que soit le pas). Une coupure (ou un retour du
-   courant, au repos) avant la fin efface le départ. Électrohydraulique 5 :
+   courant, au repos) avant la fin efface le départ. À un même
+   instant, les bascules immédiates suivent les relais ordinaires passe par
+   passe ; départs, remises à zéro et échéances ne sont décidés que sur
+   l'état stable, et un relais qui bat sans fin ne termine aucune durée. Électrohydraulique 5 :
    serrage à 80 bar tenu 3 s, puis retour.
